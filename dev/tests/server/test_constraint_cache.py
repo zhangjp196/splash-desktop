@@ -15,10 +15,10 @@ class ConstraintCacheTests(unittest.TestCase):
     def factory(self, budget=12, validate=None):
         class Matcher:
             @staticmethod
-            def validate_grammar(grammar, tokenizer):
+            def validate_grammar(grammar, tokenizer, limits=None):
                 return None if validate is None else validate(grammar)
 
-            def __init__(self, tokenizer, grammar, log_level):
+            def __init__(self, tokenizer, grammar, log_level, limits=None):
                 self.grammar = grammar
 
             def is_error(self):
@@ -229,11 +229,11 @@ class ConstraintCacheTests(unittest.TestCase):
             builds = []
 
             @staticmethod
-            def validate_grammar(grammar, tokenizer):
+            def validate_grammar(grammar, tokenizer, limits=None):
                 testcase.assertEqual(tokenizer, "guidance-tokenizer")
                 return "invalid" if grammar == "bad" else None
 
-            def __init__(self, tokenizer, grammar, log_level=0):
+            def __init__(self, tokenizer, grammar, log_level=0, limits=None):
                 testcase.assertEqual((tokenizer, log_level), ("guidance-tokenizer", 0))
                 self.grammar = grammar
                 self.builds.append(grammar)
@@ -287,10 +287,10 @@ class ConstraintCacheTests(unittest.TestCase):
             builds = 0
 
             @staticmethod
-            def validate_grammar(_grammar, _tokenizer):
+            def validate_grammar(_grammar, _tokenizer, limits=None):
                 return None
 
-            def __init__(self, _tokenizer, grammar, log_level=0):
+            def __init__(self, _tokenizer, grammar, log_level=0, limits=None):
                 self.grammar = grammar
                 type(self).builds += 1
 
@@ -320,11 +320,12 @@ class ConstraintCacheTests(unittest.TestCase):
     def test_constraint_factory_checks_prefixes_when_it_compiles(self):
         class Matcher:
             @staticmethod
-            def validate_grammar(_grammar, _tokenizer):
+            def validate_grammar(_grammar, _tokenizer, limits=None):
                 return None
 
-            def __init__(self, _tokenizer, grammar, log_level=0):
+            def __init__(self, _tokenizer, grammar, log_level=0, limits=None):
                 self.grammar = grammar
+                self.limits = limits
 
             def is_error(self):
                 return False
@@ -339,7 +340,7 @@ class ConstraintCacheTests(unittest.TestCase):
 
         def prefixes(*extra):
             compiled.append(extra)
-            return [([1], "fine"), *extra]
+            return [("fine", [1]), *extra]
 
         with (
             mock.patch("server.constraints.guidance_tokenizer", return_value=object()),
@@ -352,12 +353,14 @@ class ConstraintCacheTests(unittest.TestCase):
         ):
             factory = constraints.ConstraintFactory(object(), QWEN)
             for _ in range(2):
-                with self.assertRaisesRegex(api.APIError, "^too wide$") as caught:
-                    factory.create("wide", prefixes=lambda: prefixes(([9], "too wide")))
+                with self.assertRaises(constraints.ToolTooWide) as caught:
+                    factory.create("wide", prefixes=lambda: prefixes(("wide", [9])))
+                self.assertEqual(caught.exception.tools, ("wide",))
                 self.assertEqual(caught.exception.status, 400)
-            factory.create("narrow", prefixes=prefixes)
+            narrow = factory.create("narrow", prefixes=prefixes)
             factory.create("narrow", prefixes=prefixes)
 
+        self.assertIs(narrow.limits, constraints.PARSER_LIMITS)
         # A failing grammar is not cached; a cached one is not checked again.
-        self.assertEqual(compiled, [(([9], "too wide"),)] * 2 + [()])
+        self.assertEqual(compiled, [(("wide", [9]),)] * 2 + [()])
         self.assertEqual(list(factory.cache), ["narrow"])

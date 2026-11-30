@@ -26,6 +26,7 @@ from dev.tests.tool_output import (
     tool_policy,
 )
 from server import backend as backend_api
+from server import constraints
 from server import output as model_output
 from server import server as api
 from server import tool_schema
@@ -182,21 +183,28 @@ class StructuredToolGrammarTest(unittest.TestCase):
             self.assert_complete(text, choice="required", schema=None)
         self.assert_not_complete(CALL + "\n" + CALL, choice=named, schema=None)
 
-    def test_a_call_with_too_many_parameters_fails_where_it_begins(self):
-        # The grammar compiles, but the parser cannot admit every parameter
-        # name of a strict tool at once: requests check each strict call's
-        # opening before prefill.
+    def test_a_wide_call_is_constrained_within_the_servers_parser_limits(self):
+        # About a thousand parameter names put a call's opening past
+        # llguidance's default 2,000-item parser row, so the server builds its
+        # matchers with a wider row: the call is still generated to its
+        # schema. A tool wider than even that row is served with free
+        # arguments instead of refused (test_prompt_tools).
         properties = {f"p{index}": {"type": "string"} for index in range(1100)}
         tools = strict_tools(
             {"function": {"name": "wide", "parameters": {"properties": properties}}}
         )
         grammar = tool_schema.tool_grammar(policy(tools=tools), False, chat_format=QWEN)
-        self.assertFalse(LLMatcher.validate_grammar(grammar, self.guidance))
         opening = self.tokenizer.encode(
             TOOL_CALL_OPEN + QWEN_XML.function_opening("wide")
         ).ids
-        matcher = LLMatcher(self.guidance, grammar, log_level=0)
-        self.assertFalse(matcher.consume_tokens(opening))
+        matcher = LLMatcher(
+            self.guidance, grammar, log_level=0, limits=constraints.PARSER_LIMITS
+        )
+        self.assertFalse(matcher.is_error())
+        self.assertTrue(matcher.consume_tokens(opening), matcher.get_error())
+        # The parser's own default row is what used to refuse it.
+        default = LLMatcher(self.guidance, grammar, log_level=0)
+        self.assertFalse(default.consume_tokens(opening))
 
     def test_a_strict_tool_takes_only_the_arguments_it_declares(self):
         # A strict tool's arguments come in schema order; a tool that is not

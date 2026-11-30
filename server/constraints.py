@@ -3,7 +3,7 @@
 import threading
 from concurrent.futures import Future, wait
 
-from llguidance import LLExecutor, LLMatcher, LLTokenizer, grammar_from
+from llguidance import LLExecutor, LLMatcher, LLParserLimits, LLTokenizer, grammar_from
 from llguidance.numpy import (
     allocate_token_bitmask,
     fill_next_token_bitmask_par,
@@ -255,6 +255,30 @@ def _grammar_error(error):
     return APIError(400, f"unsupported output schema: {error.splitlines()[0]}")
 
 
+# The parser limits every matcher is built with. llguidance admits 2,000
+# items in a row by default, and a call offers every parameter name of its
+# tool at once: about a thousand names reach that row, so a strict tool as
+# wide as a generated argument object or an MCP catalog's could not be
+# served at all. Matchers are built with room for about ten thousand names;
+# a tool wider still is generated with free arguments instead of failing the
+# request (frontend._tool_constraint), and the grammar cache bounds what the
+# wider rows cost to build.
+PARSER_LIMITS = LLParserLimits(max_items_in_row=20_000)
+
+
+class ToolTooWide(APIError):
+    """Strict tools whose call opening the compiled grammar cannot admit,
+    as one with far more parameter names than a parser row takes cannot.
+    The frontend regenerates their arguments freely rather than refusing
+    the request; escaped, this is still an invalid request."""
+
+    def __init__(self, tools):
+        self.tools = tuple(tools)
+        super().__init__(
+            400, f"tool {self.tools[0]} has too many parameters to constrain"
+        )
+
+
 def grammar_for_source(format, source):
     """A request's own grammar or regex as the grammar `ConstraintFactory`
     compiles: GBNF and regex go through llguidance's own converters. A source
@@ -301,10 +325,12 @@ class ConstraintFactory:
 
     def create(self, grammar, *, timeout=None, prefixes=None):
         """`prefixes`, called when the grammar is compiled, returns pairs of
-        tokens the output must be able to begin with and the error for a
-        grammar that cannot. A grammar can compile and still exceed the
-        parser's limits where generation reaches a construct, after the whole
-        prompt has been processed."""
+        a tool's name and the tokens its output must be able to begin with. A
+        grammar can compile and still exceed the parser's limits where
+        generation reaches a construct, after the whole prompt has been
+        processed, so the calls it admits are checked here; a tool whose
+        opening it cannot admit raises ToolTooWide rather than failing the
+        request mid-generation."""
         matcher = self._matcher(grammar, timeout, prefixes)
         return TokenConstraint(matcher.deep_copy(), self.executor, self.chat_format)
 
@@ -330,15 +356,22 @@ class ConstraintFactory:
                 self.hits += 1
             return matcher
         try:
-            error = LLMatcher.validate_grammar(grammar, self.tokenizer)
+            error = LLMatcher.validate_grammar(
+                grammar, self.tokenizer, limits=PARSER_LIMITS
+            )
             if error:
                 raise _grammar_error(error)
-            matcher = LLMatcher(self.tokenizer, grammar, log_level=0)
+            matcher = LLMatcher(
+                self.tokenizer, grammar, log_level=0, limits=PARSER_LIMITS
+            )
             if matcher.is_error():
                 raise _grammar_error(matcher.get_error())
-            for tokens, message in prefixes() if prefixes else ():
+            too_wide = []
+            for name, tokens in prefixes() if prefixes else ():
                 if not matcher.deep_copy().consume_tokens(tokens):
-                    raise APIError(400, message)
+                    too_wide.append(name)
+            if too_wide:
+                raise ToolTooWide(too_wide)
             size = len(grammar.encode())
             # Oversized grammars remain usable without displacing the cache.
             # This bounds source bytes; LLGuidance bounds compiler complexity.

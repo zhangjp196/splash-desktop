@@ -9,6 +9,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers, processors
 from transformers import PreTrainedTokenizerFast
 
 from dev.tests.server_fixtures import FOREVER, FakeRuntime, Harness
+from server.constraints import ToolTooWide
 from server.errors import APIError
 
 
@@ -194,6 +195,43 @@ class PromptToolsTests(unittest.TestCase):
         sample = app.latencies.snapshot()["grammar"]
         self.assertEqual(sample["count"], 3)
         self.assertGreaterEqual(sample["sum"], 0)
+
+    def test_a_tool_too_wide_for_the_parser_is_generated_freely(self):
+        # A strict tool whose call the grammar cannot admit costs that tool
+        # its constraint, not the request: it is regenerated with free
+        # arguments, and the job parses its calls the same way.
+        app = self.harness.app
+        app.constraint_factory = mock.Mock()
+        grammars = []
+
+        def create(grammar, *, timeout=None, prefixes=None):
+            grammars.append(grammar)
+            if len(grammars) == 1:
+                raise ToolTooWide(["wide"])
+            return None
+
+        app.constraint_factory.create.side_effect = create
+        body = {
+            "messages": [{"role": "user", "content": "hello"}],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "wide",
+                        "strict": True,
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"city": {"type": "string"}},
+                        },
+                    },
+                }
+            ],
+        }
+        job = app.prepare(body, deadline=FOREVER)
+        self.assertEqual(len(grammars), 2)
+        self.assertEqual(job.tool_policy.strict, frozenset())
+        self.assertNotIn("free_arguments", grammars[0])
+        self.assertIn("free_arguments", grammars[1])
 
     def test_input_validation_and_template_errors(self):
         for body in (

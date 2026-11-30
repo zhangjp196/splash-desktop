@@ -31,7 +31,7 @@ from .chat_templates import (
     splice_declarations,
     template_options,
 )
-from .constraints import grammar_for_source
+from .constraints import ToolTooWide, grammar_for_source
 from .diagnostics import print_status
 from .errors import (
     APIError,
@@ -959,15 +959,11 @@ class Frontend:
                         timeout=remaining_request_time(deadline),
                     )
                 elif tool_constrained:
-                    constraint = self.constraint_factory.create(
-                        tool_grammar(
-                            tool_policy,
-                            thinking,
-                            response_schema,
-                            chat_format=self.chat_format,
-                        ),
-                        timeout=remaining_request_time(deadline),
-                        prefixes=lambda: self._call_openings(tool_policy, thinking),
+                    tool_policy, constraint = self._tool_constraint(
+                        tool_policy,
+                        thinking,
+                        response_schema,
+                        deadline,
                     )
                 else:
                     constraint = self.constraint_factory.create(
@@ -1036,24 +1032,54 @@ class Frontend:
         return job
 
     def _call_openings(self, policy, thinking):
-        """The tokens that begin each strict tool's call, after the close of
-        the reasoning the generation prompt opened. Its parameter names may
-        come next, so a tool with more of them than the parser admits fails
-        there."""
+        """Each strict tool's name and the tokens that begin its call, after
+        the close of the reasoning the generation prompt opened. Its
+        parameter names may come next, so a tool with more of them than a
+        parser row admits is reported there (ToolTooWide)."""
         chat_format = self.chat_format
         reasoning = [chat_format.think_end_id] if thinking else []
         return [
             (
+                name,
                 reasoning
                 + self._tokenize(
                     TOOL_CALL_OPEN + chat_format.call_syntax.function_opening(name),
                     add_special_tokens=False,
                 )["input_ids"],
-                f"tool {name} has too many parameters to constrain",
             )
             for name in policy.schemas
             if name in policy.strict
         ]
+
+    def _tool_constraint(self, policy, thinking, response_schema, deadline):
+        """The grammar constraining the request's tool calls, and the policy
+        it generates them under. A strict tool whose call opening the parser
+        cannot admit is generated with free arguments instead: a schema too
+        wide to constrain costs that tool its constraint, never the whole
+        request."""
+        while True:
+            try:
+                return policy, self.constraint_factory.create(
+                    tool_grammar(
+                        policy,
+                        thinking,
+                        response_schema,
+                        chat_format=self.chat_format,
+                    ),
+                    timeout=remaining_request_time(deadline),
+                    prefixes=lambda: self._call_openings(policy, thinking),
+                )
+            except ToolTooWide as error:
+                wide = frozenset(error.tools) & policy.strict
+                if not wide:
+                    raise
+                policy = replace(policy, strict=policy.strict - wide)
+                print_status(
+                    "Warning · tool "
+                    f"{', '.join(sorted(wide))} is too wide to constrain; "
+                    "its arguments are generated freely",
+                    error=True,
+                )
 
     def _generation_options(self, body):
         return generation_options.from_request(self, body)
