@@ -42,6 +42,11 @@ enum SplashPalette {
     static let faint = Color.adaptive(light: (0.50, 0.55, 0.64), dark: (0.49, 0.57, 0.70))
     static let sheen = Color.adaptive(light: (0.68, 0.75, 0.88), dark: (0.86, 0.92, 1.0))
 
+    // The engine card keeps its light gradient in both appearances, so its text
+    // uses the dark ink that gradient needs rather than the window's own.
+    static let heroInk = Color(red: 0.06, green: 0.12, blue: 0.26)
+    static let heroMuted = Color(red: 0.24, green: 0.33, blue: 0.50)
+
     // The navigation rail stays deep navy in both appearance modes.
     static let sidebar = Color(red: 0.055, green: 0.085, blue: 0.16)
     static let sidebarSurface = Color(red: 0.105, green: 0.22, blue: 0.46)

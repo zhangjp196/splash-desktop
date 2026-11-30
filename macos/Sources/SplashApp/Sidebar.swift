@@ -244,19 +244,25 @@ private struct ServerControls: View {
     }
 
     private func rateCell(_ title: String, _ value: Double?, _ tint: Color) -> some View {
-        VStack(spacing: 3) {
-            Text(title.uppercased())
-                .font(.system(size: 7.5, weight: .bold))
-                .tracking(0.4)
+        VStack(spacing: 2) {
+            // The label keeps the language's own casing: a Chinese label
+            // uppercased turns its unit into shouting Latin, and at this size
+            // the glyphs look cut.
+            Text(title)
+                .font(.system(size: 8.5, weight: .semibold))
+                .tracking(0.1)
                 .foregroundStyle(SplashPalette.sidebarMuted)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.75)
+                .fixedSize(horizontal: false, vertical: true)
             Text(value.map { String(format: "%.1f", $0) } ?? "—")
-                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .font(.system(size: 14, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(tint)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
+        .padding(.vertical, 2)
         .frame(maxWidth: .infinity)
     }
 

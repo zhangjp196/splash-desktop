@@ -65,10 +65,11 @@ struct OverviewPane: View {
             ZStack { RoundedRectangle(cornerRadius: 18).fill(.white.opacity(0.65)).frame(width: 64, height: 64); Image(systemName: "cpu.fill").font(.system(size: 27)).foregroundStyle(SplashPalette.blue) }
             VStack(alignment: .leading, spacing: 7) {
                 Label(L10n.format("overview.server", model.statusText), systemImage: model.isRunning ? "circle.fill" : "circle")
-                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(model.isRunning ? SplashPalette.mint : SplashPalette.muted)
+                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(model.isRunning ? SplashPalette.heroInk : SplashPalette.heroMuted)
                 Text(modelName).font(.system(size: 22, weight: .bold, design: .rounded)).lineLimit(1)
+                    .foregroundStyle(SplashPalette.heroInk)
                 HStack(spacing: 8) { Text(endpoint).font(.system(size: 11, design: .monospaced)); Button { model.copyToClipboard(endpoint) } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.borderless) }
-                    .foregroundStyle(SplashPalette.muted)
+                    .foregroundStyle(SplashPalette.heroMuted)
             }
             Spacer(minLength: 8)
             Button { model.isRunning ? model.stop() : model.start() } label: {

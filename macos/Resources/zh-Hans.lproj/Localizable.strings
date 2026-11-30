@@ -190,8 +190,8 @@
 "navigation.workspace" = "工作台";
 "navigation.system" = "系统";
 "navigation.diagnostics" = "诊断";
-"sidebar.input_speed" = "输入 · token/秒";
-"sidebar.output_speed" = "输出 · token/秒";
+"sidebar.input_speed" = "输入 · tok/s";
+"sidebar.output_speed" = "输出 · tok/s";
 
 // 概览：查看实时推理状态。
 "view.overview" = "运行概览";
