@@ -80,6 +80,15 @@ jobs:
       - name: Check settings persistence
         run: macos/.build/debug/SplashDesktop --selfcheck-settings
 
+  rust-server:
+    name: Rust server compatibility suite
+    runs-on: blacksmith-6vcpu-macos-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run the Rust server suite
+        run: cargo test --locked --manifest-path server-rs/Cargo.toml
+
   release-hardware:
     name: Release gate (${{ matrix.runner_label }})
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_gate == true }}

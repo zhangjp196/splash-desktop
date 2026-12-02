@@ -1,5 +1,10 @@
 # Internals
 
+> **The Python server described here is legacy.** The shipped server is the
+> Rust port in `server-rs/`; this document stays the behavioral reference that
+> port follows, and the Python code stays as its oracle. Start with
+> [the porting status](../server-rs/PORTING.md) for what has moved.
+
 ## Code and API boundaries
 
 - `server/`: OpenAI Chat/Completions/Responses, Anthropic Messages/count_tokens,

@@ -63,17 +63,23 @@ local paths outside the source tree.
 
 ## Desktop app
 
-`macos/` is the SwiftUI control panel. The desktop bundle starts the Python
+`macos/` is the SwiftUI control panel. The desktop bundle starts the Rust
 server and includes the native inference engine. It uses an existing model
 assembly, selected by its model ID or its directory containing `model.json`.
 
 ```sh
 make package-app RELEASE_VERSION=$VERSION   # dist/Splash Desktop.app
-make package-dmg RELEASE_VERSION=$VERSION  # dist/Splash-Desktop-<version>.dmg
+make package-dmg RELEASE_VERSION=$VERSION   # dist/Splash-Desktop-<version>.dmg
 ```
 
-The DMG contains the self-contained Python runtime archive produced by
-`make package`; the app needs no download except the model the user chooses.
+`dev/tools/package_rust_dmg.sh` builds the Swift app and Rust server and
+copies the native engine from `build/`. The installed app serves Chat
+Completions on IPv4 loopback. Model downloads and assembly creation are
+still pending in Rust. See [the porting status](../server-rs/PORTING.md).
+
+The Python desktop is not a release target: it stays in the tree to keep the
+[legacy Python runtime](#legacy-python-desktop-runtime) buildable for parity
+checks.
 
 The app is called Splash Desktop: the bundle is `Splash Desktop.app`, the
 executable inside it is `SplashDesktop`, and the volume is
@@ -115,17 +121,22 @@ an archive before uploading it, serve `dist/` (`python3 -m http.server`) and
 run the installer with `SPLASH_BASE_URL` naming that server, `SPLASH_VERSION`
 and any `SPLASH_TOKEN`.
 
-## Python desktop runtime
+## Legacy Python desktop runtime
 
-`make package-dmg` packages a self-contained
-`Splash-Desktop-<version>.dmg`: the
-native SwiftUI control panel (`macos/`) with the runtime archive embedded
-under `Contents/Resources/runtime`, so installing the app needs no other
-download and neither does first run (only the chosen model does):
+The Python server is superseded: it stays in the repository as the
+behavioral oracle the Rust port is checked against, and as the source of the
+old archive-driven distribution. It is not the desktop app's release path.
+The current desktop build is documented in [Desktop app](#desktop-app).
+
+`make package-python-dmg` packages the earlier self-contained
+`Splash-Desktop-<version>.dmg`: the native SwiftUI control panel (`macos/`)
+with the Python runtime archive embedded under `Contents/Resources/runtime`,
+so installing the app needs no other download and neither does first run
+(only the chosen model does):
 
 ```sh
 make package RELEASE_VERSION=1.0.0
-make package-dmg RELEASE_VERSION=1.0.0
+make package-python-dmg RELEASE_VERSION=1.0.0     # needs the archive above
 ```
 
 The app owns no model or engine code: it locates the embedded runtime,

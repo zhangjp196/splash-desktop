@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 
-/// Locates an existing prepared model through the bundled Python installer.
+/// Locates an existing prepared model through the bundled server.
 @MainActor
 final class Downloader: ObservableObject {
     enum Phase: Equatable {
@@ -24,14 +24,13 @@ final class Downloader: ObservableObject {
         guard !isRunning else { return }
         let identifier = model.trimmingCharacters(in: .whitespaces)
         guard !identifier.isEmpty else { return }
-        guard let python = Runtime.python, let root = Runtime.root else {
+        guard let server = Runtime.server else {
             phase = .failed(L10n.string("download.no_runtime"))
             return
         }
-        let installer = root.appendingPathComponent("install/models.py")
         log = ""
         phase = .running
-        run(python: python, installer: installer, model: identifier)
+        run(server: server, model: identifier)
     }
 
     func cancel() {
@@ -45,14 +44,10 @@ final class Downloader: ObservableObject {
         log = ""
     }
 
-    private func run(python: URL, installer: URL, model: String) {
+    private func run(server: URL, model: String) {
         let process = Process()
-        process.executableURL = python
-        process.arguments = [installer.path, "--model", model, "link"]
-        var environment = ProcessInfo.processInfo.environment
-        environment["PYTHONDONTWRITEBYTECODE"] = "1"
-        environment["PYTHONUNBUFFERED"] = "1"
-        process.environment = environment
+        process.executableURL = server
+        process.arguments = ["model-path", model]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
