@@ -426,8 +426,8 @@ fn anthropic_chat(
     let mut chat = Map::new();
     chat.insert("model".into(), json!(model));
     chat.insert("messages".into(), json!(all));
-    if thinking.effort != "high" {
-        chat.insert("reasoning_effort".into(), json!(thinking.effort));
-    }
+    // Preserve the Messages request's resolved effort, including "high":
+    // omitting it would let the server's default override the request.
+    chat.insert("reasoning_effort".into(), json!(thinking.effort));
     Ok((Value::Object(chat), thinking.display))
 }

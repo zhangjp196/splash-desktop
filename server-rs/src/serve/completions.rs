@@ -172,6 +172,7 @@ pub fn prepare_request(
         rendered: String::new(),
         prompt_tokens,
         thinking: false,
+        thinking_disabled: false,
         images: None,
         image_spans: Vec::new(),
         image_pixels: Vec::new(),

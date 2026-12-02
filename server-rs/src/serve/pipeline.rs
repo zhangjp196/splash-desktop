@@ -37,6 +37,9 @@ pub struct Prepared {
     /// starts in the reasoning: the Python's `RenderedPrompt.thinking`,
     /// which is the last think marker the prompt's end carries.
     pub thinking: bool,
+    /// Whether the request explicitly disables reasoning. Inkling can open
+    /// reasoning after generation starts, so the engine must block that tag.
+    pub thinking_disabled: bool,
     /// The request's prepared images, held so their pixels outlive
     /// preparation: the Python's `image_owner`, which keeps the batch's
     /// charge on the image cache until the request ends.
@@ -219,16 +222,36 @@ fn template_kwargs(
             return Err(invalid(format!("chat_template_kwargs cannot set {name}")));
         }
     }
-    let reasoning_effort = match body.get("reasoning_effort") {
-        None | Some(Value::Null) => default_reasoning_effort,
+    let body_effort = match body.get("reasoning_effort") {
+        None | Some(Value::Null) => None,
         Some(Value::String(effort)) if REASONING_EFFORTS.contains(&effort.as_str()) => {
-            Some(effort.as_str())
+            Some(json!(effort))
         }
         Some(_) => return Err(invalid("invalid reasoning_effort")),
     };
+    let kwargs_effort = match other.and_then(|kwargs| kwargs.get("reasoning_effort")) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(effort)) if REASONING_EFFORTS.contains(&effort.as_str()) => {
+            Some(json!(effort))
+        }
+        Some(Value::Number(value))
+            if value.as_f64().is_some_and(|effort| (0.0..=0.99).contains(&effort)) =>
+        {
+            Some(Value::Number(value.clone()))
+        }
+        Some(_) => return Err(invalid("chat_template_kwargs reasoning_effort is invalid")),
+    };
+    let requested_effort = body_effort
+        .or(kwargs_effort)
+        .or_else(|| default_reasoning_effort.map(|effort| json!(effort)));
+    let effort_enables_thinking = requested_effort.as_ref().and_then(|effort| match effort {
+        Value::String(effort) => Some(effort != "none"),
+        Value::Number(effort) => effort.as_f64().map(|effort| effort > 0.0),
+        _ => None,
+    });
     let mut options = BTreeMap::new();
     let enable_thinking = match other.and_then(|kwargs| kwargs.get("enable_thinking")) {
-        None | Some(Value::Null) => reasoning_effort.map(|effort| effort != "none"),
+        None | Some(Value::Null) => effort_enables_thinking,
         Some(Value::Bool(enabled)) => Some(*enabled),
         Some(_) => {
             return Err(invalid(
@@ -238,16 +261,24 @@ fn template_kwargs(
     };
     if let Some(enabled) = enable_thinking {
         options.insert("enable_thinking".into(), Value::Bool(enabled));
-        if !enabled {
-            options.insert("reasoning_effort".into(), json!("none"));
-        } else if let Some(effort) = reasoning_effort.filter(|effort| *effort != "none") {
-            options.insert("reasoning_effort".into(), json!(effort));
-        }
+        // Inkling's template reads reasoning_effort to set its thinking
+        // control, so normalize that value to the resolved switch. Explicit
+        // enable wins over a contradictory effort; enabled with no usable
+        // level receives the template's high default.
+        let effort = if !enabled {
+            json!("none")
+        } else {
+            requested_effort
+                .filter(|_| effort_enables_thinking == Some(true))
+                .unwrap_or_else(|| json!("high"))
+        };
+        options.insert("reasoning_effort".into(), effort);
+    } else if let Some(effort) = requested_effort {
+        options.insert("reasoning_effort".into(), effort);
     }
     if let Some(other) = other {
         for (name, value) in other {
-            // The request's own switch is already in place above.
-            if name != "enable_thinking" {
+            if name != "enable_thinking" && name != "reasoning_effort" {
                 options.insert(name.clone(), value.clone());
             }
         }
@@ -578,6 +609,13 @@ pub fn generation_frame_options(
             bias.insert(token, bias_value);
         }
     }
+    if prepared.thinking_disabled {
+        if let Some(token) = chat_format.think_block_start_id {
+            // Inkling may start a thinking block after its generation prompt;
+            // a prompt instruction alone cannot turn that path off reliably.
+            bias.insert(token, -100.0);
+        }
+    }
     let requested_budget = match body.get("thinking_token_budget") {
         None | Some(Value::Null) => default_thinking_token_budget.map(u64::from),
         Some(value) => match value.as_i64() {
@@ -599,24 +637,33 @@ pub fn generation_frame_options(
             ))?),
         },
     };
-    let thinking_budget = match requested_budget {
-        Some(budget) if budget > u32::MAX as u64 => {
-            return Err(PipelineError::with_code(
-                400,
-                "thinking_token_budget is too large",
-                "invalid_request_error",
-            ));
-        }
-        Some(budget) if prepared.thinking => Some(ThinkingBudget {
-            tokens: budget as u32,
+    let also_ends = if prepared.tool_policy.is_some() && chat_format.calls_end_reasoning() {
+        chat_format.call_open_id
+    } else {
+        0
+    };
+    let thinking_budget = if prepared.thinking && prepared.thinking_disabled {
+        Some(ThinkingBudget {
+            tokens: 0,
             end: vec![chat_format.think_end_id],
-            also_ends: if prepared.tool_policy.is_some() && chat_format.calls_end_reasoning() {
-                chat_format.call_open_id
-            } else {
-                0
-            },
-        }),
-        _ => None,
+            also_ends,
+        })
+    } else {
+        match requested_budget {
+            Some(budget) if budget > u32::MAX as u64 => {
+                return Err(PipelineError::with_code(
+                    400,
+                    "thinking_token_budget is too large",
+                    "invalid_request_error",
+                ));
+            }
+            Some(budget) if prepared.thinking => Some(ThinkingBudget {
+                tokens: budget as u32,
+                end: vec![chat_format.think_end_id],
+                also_ends,
+            }),
+            _ => None,
+        }
     };
     Ok(GenerationFrameOptions {
         seed,
@@ -1042,10 +1089,15 @@ impl Pipeline {
             }
             _ => (prompt_tokens, Vec::new(), Vec::new()),
         };
+        let thinking_disabled = kwargs
+            .get("enable_thinking")
+            .and_then(Value::as_bool)
+            == Some(false);
         Ok(Prepared {
             rendered,
             prompt_tokens,
             thinking,
+            thinking_disabled,
             images,
             image_spans,
             image_pixels,

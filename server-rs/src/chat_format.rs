@@ -177,6 +177,9 @@ pub struct ChatFormat {
     pub think_close: &'static str,
     /// The token of THINK_END, which closes the reasoning.
     pub think_end_id: u32,
+    /// A token the model may emit to enter a reasoning block after ordinary
+    /// generation begins; absent when the prompt itself controls the block.
+    pub think_block_start_id: Option<u32>,
     /// The token of THINK_START where the model opens its reasoning
     /// itself, as its first token; `None` where the generation prompt
     /// opens it, as Qwen's do by the request's reasoning effort.
@@ -260,6 +263,7 @@ pub fn qwen() -> ChatFormat {
     think_open: THINK_START,
     think_close: THINK_END,
     think_end_id: 248069,
+    think_block_start_id: None,
     think_start_id: None,
     think_start_ids: Vec::new(),
     reasoning_switch: true,
@@ -294,6 +298,7 @@ pub fn flint() -> ChatFormat {
     think_open: THINK_START,
     think_close: THINK_END,
     think_end_id: 150007,
+    think_block_start_id: Some(150006),
     think_start_id: Some(150006),
     think_start_ids: vec![150006],
     reasoning_switch: false,
@@ -325,6 +330,7 @@ pub fn inkling2() -> ChatFormat {
         think_open: "<|message_model|><|content_thinking|>",
         think_close: "<|end_message|>",
         think_end_id: 200010,
+        think_block_start_id: Some(200008),
         think_start_id: Some(200001),
         think_start_ids: vec![200001, 200008],
         reasoning_switch: true,
