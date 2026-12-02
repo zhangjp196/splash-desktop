@@ -9,13 +9,14 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::chat_format::{ChatFormat, THINK_END, THINK_START};
+use crate::chat_format::ChatFormat;
 use crate::chat_messages::normalize_messages;
 use crate::constraints::{ConstraintFactory, Grammar, TokenConstraint};
 use crate::dialects::openai;
 use crate::engine::{EngineClient, EngineError, GenerationRequest};
 use crate::images::prompts::{
-    expand_image_pads, image_pad_token_id, prepare_images, render_image_tokens,
+    expand_image_pads, image_pad, image_pad_token_id_for, prepare_images_with_processor,
+    render_image_tokens_for_pad,
 };
 use crate::images::{ImageCache, RequestImages};
 use crate::output::{ReasoningPart, ReasoningSplitter, StreamingToolCallProjector};
@@ -799,9 +800,15 @@ impl Pipeline {
         let latency = self.client.latency_metrics();
         let _timer = latency.as_ref().map(|metrics| metrics.timer("images"));
         let mut check_deadline = || deadline().map(|_| ());
-        prepare_images(
-            &self.images, messages, self.max_image_pixels, max_context,
-            check_context, &mut check_deadline,
+        let processor = self.chat_format.image_processor;
+        prepare_images_with_processor(
+            &self.images,
+            messages,
+            self.max_image_pixels,
+            processor,
+            max_context,
+            check_context,
+            &mut check_deadline,
         ).map(Some).map_err(|error| PipelineError {
             status: error.status, message: error.message, code: Some(error.code),
         })
@@ -831,9 +838,10 @@ impl Pipeline {
         }));
         if carries_images && self.readiness().map(|ready| ready.vision).unwrap_or(false) {
             let tokenizer = self.tokenizer.clone();
+            let pad = image_pad(&self.chat_format);
             let tokenization_latency = latency.clone();
-            let (tokens, positions, rendered) = render_image_tokens(
-                source, &render, &|text| {
+            let (tokens, positions, rendered) = render_image_tokens_for_pad(
+                source, pad, &render, &|text| {
                     let _timer = tokenization_latency.as_ref().map(|metrics| metrics.timer("tokenization"));
                     tokenizer.encode_with_offsets(text, false)
                 },
@@ -1006,13 +1014,21 @@ impl Pipeline {
         // inside one: the same question `server/frontend.py`'s
         // `_generation_prompt` asks of the probed prompt, read from the
         // rendered text's own last markers.
-        let thinking = rendered.rfind(THINK_START) > rendered.rfind(THINK_END);
+        let thinking = rendered.rfind(self.chat_format.think_open)
+            > rendered.rfind(self.chat_format.think_close);
         // The placeholders widen to the images' merged token counts, and
         // the spans name where the engine injects.
         let (prompt_tokens, image_spans, image_pixels) = match (&images, positions) {
             (Some(batch), Some(positions)) if !batch.is_empty() => {
-                let pad_id = image_pad_token_id(&self.tokenizer)
-                    .map_err(|error| PipelineError { status: error.status, message: error.message, code: None })?;
+                let pad_id = image_pad_token_id_for(
+                    &self.tokenizer,
+                    image_pad(&self.chat_format),
+                )
+                .map_err(|error| PipelineError {
+                    status: error.status,
+                    message: error.message,
+                    code: None,
+                })?;
                 let (expanded, spans, pixels) = expand_image_pads(
                     &prompt_tokens,
                     batch.images(),

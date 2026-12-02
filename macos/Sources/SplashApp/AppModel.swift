@@ -181,7 +181,7 @@ final class AppModel: ObservableObject {
     private static let languageKey = "splash.interface-language"
 
     /// How loud the Mac may get while it serves: the server's own ladder
-    /// (server/serve_options.py THERMAL_POLICIES), kept as one preference of
+    /// (install/serve_options.py THERMAL_POLICIES), kept as one preference of
     /// the app rather than as part of a model configuration, because how loud
     /// a Mac may get is a property of the Mac. A server the app starts is
     /// given the rung, and a running engine's duty is changed through

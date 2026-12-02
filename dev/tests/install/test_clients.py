@@ -3,7 +3,6 @@ import http.server
 import io
 import json
 import os
-import secrets
 import shutil
 import signal
 import subprocess
@@ -19,7 +18,7 @@ from unittest import mock
 import yaml
 
 from install import clients, launcher
-from server import serve_options
+from install import serve_options
 
 MODEL = "mlx-community/Qwen3.6-35B-A3B-4bit"
 
@@ -1418,100 +1417,6 @@ class InstalledOpenCodeTests(unittest.TestCase):
     "set SPLASH_CODEX_BINARY for CLI routing test",
 )
 class InstalledCodexTests(unittest.TestCase):
-    def test_truncated_response_has_a_bounded_client_outcome(self):
-        from dev.tests.server_fixtures import FakeRuntime, Harness, Plan
-
-        # The installed client and production HTTP adapter are real. A
-        # controlled length stop keeps this boundary test independent of model text.
-        runtime = FakeRuntime(*(Plan([[4]], reason="length") for _ in range(32)))
-        harness = Harness(runtime, max_context=131072, timeout=60)
-        self.addCleanup(harness.close)
-        base_url = f"http://127.0.0.1:{harness.server.server_port}"
-        with tempfile.TemporaryDirectory() as directory:
-            work = Path(directory)
-            (work / "codex").mkdir()
-            environment = {
-                key: os.environ[key]
-                for key in ("PATH", "HOME", "TMPDIR")
-                if key in os.environ
-            }
-            environment.update(
-                CODEX_HOME=str(work / "codex"),
-                HTTP_PROXY=base_url,
-                HTTPS_PROXY=base_url,
-                ALL_PROXY=base_url,
-                NO_PROXY="127.0.0.1,localhost",
-            )
-            argv, environment = clients.command(
-                "codex",
-                os.environ["SPLASH_CODEX_BINARY"],
-                base_url,
-                "test-model",
-                131072,
-                environment,
-                input_modalities=["text", "image", "pdf"],
-                client_args=[
-                    "exec",
-                    "--ignore-user-config",
-                    "--ignore-rules",
-                    "--ephemeral",
-                    "--skip-git-repo-check",
-                    "--sandbox",
-                    "read-only",
-                    "--json",
-                    "-c",
-                    'cli_auth_credentials_store="ephemeral"',
-                    "-c",
-                    "model_providers.splash.stream_max_retries=1",
-                    "-",
-                ],
-            )
-            process = subprocess.Popen(
-                argv,
-                cwd=work,
-                env=environment,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-            try:
-                stdout, stderr = process.communicate(
-                    "Reply with a long paragraph, without tools.\n", timeout=45
-                )
-            finally:
-                if process.poll() is None:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.communicate(timeout=5)
-            self.assertTrue(runtime.requests, stderr[-2000:])
-            self.assertLess(
-                len(runtime.requests),
-                32,
-                "client exhausted the bounded truncation fixture",
-            )
-            # Codex names no output limit, so each request may use all the
-            # context its prompt leaves.
-            for request in runtime.requests:
-                self.assertEqual(
-                    request.frame.logical_max_output_tokens,
-                    131072 - len(request.frame.prompt_tokens),
-                )
-            rows = [
-                json.loads(line) for line in stdout.splitlines() if line.startswith("{")
-            ]
-            failed = [row for row in rows if row.get("type") == "turn.failed"]
-            completed = [row for row in rows if row.get("type") == "turn.completed"]
-            self.assertTrue(failed or completed, stdout + stderr[-2000:])
-            if failed:
-                # Current clients surface incomplete as an error; a future
-                # client may accept the partial turn. Neither needs a server dialect.
-                self.assertIn("max_output_tokens", json.dumps(failed))
-                self.assertNotEqual(process.returncode, 0)
-            else:
-                self.assertEqual(process.returncode, 0, stderr[-2000:])
-            self.assertEqual(runtime.pending_count, 0)
-
     def test_config_overrides_keep_requests_on_the_local_provider(self):
         requests, external = [], []
         received = threading.Event()
@@ -1666,120 +1571,6 @@ class InstalledCodexTests(unittest.TestCase):
                                 for tool in body.get("tools", [])
                             )
                         )
-
-
-@unittest.skipUnless(
-    os.environ.get("SPLASH_PI_BINARY"), "set SPLASH_PI_BINARY for Pi HTTP test"
-)
-class InstalledPiTests(unittest.TestCase):
-    def test_text_tools_and_session_resume_against_splash_http(self):
-        from dev.tests.agent_real import events, executed_commands
-        from dev.tests.server_fixtures import (
-            FakeRuntime,
-            FakeTokenizer,
-            Harness,
-            Plan,
-            byte_backend,
-        )
-
-        # The installed client and production HTTP adapter are real; the
-        # controlled runtime answers with one tool call, then plain text.
-        tokenizer = FakeTokenizer()
-        tokenizer.fragments[5] = (
-            "<tool_call>\n<function=bash>\n<parameter=command>\n"
-            "printf 'pi-tool-ok'\n</parameter>\n</function>\n</tool_call>\n"
-        )
-        tokenizer.backend_tokenizer = byte_backend(tokenizer.fragments)
-        runtime = FakeRuntime(Plan([[5]]), Plan([[4]]), Plan([[26, 4]]))
-        # A key Pi would run as a command or expand if it were saved.
-        api_key = "!test-$" + secrets.token_hex(16)
-        harness = Harness(
-            runtime,
-            tokenizer=tokenizer,
-            max_context=131072,
-            timeout=60,
-            api_key=api_key,
-        )
-        self.addCleanup(harness.close)
-        with tempfile.TemporaryDirectory() as directory:
-            work = Path(directory)
-            environment = {
-                key: os.environ[key] for key in ("PATH", "TMPDIR") if key in os.environ
-            }
-            environment.update(
-                HOME=directory,
-                PI_CODING_AGENT_DIR=str(work / "pi"),
-                PI_OFFLINE="1",
-                PI_TELEMETRY="0",
-                SPLASH_API_KEY=api_key,
-            )
-            argv, environment = clients.command(
-                "pi",
-                os.environ["SPLASH_PI_BINARY"],
-                f"http://127.0.0.1:{harness.server.server_port}",
-                "test-model",
-                131072,
-                environment,
-                input_modalities=["text", "image", "pdf"],
-                client_args=[
-                    "--print",
-                    "--mode",
-                    "json",
-                    "--no-extensions",
-                    "--no-skills",
-                    "--no-prompt-templates",
-                    "--no-themes",
-                    "--no-context-files",
-                    "--thinking",
-                    "off",
-                ],
-            )
-            self.assertNotIn(api_key, (work / "pi/models.json").read_text())
-            session = None
-            for thinking in ("off", "low"):
-                result = subprocess.run(
-                    [
-                        *argv[:-1],
-                        thinking,
-                        *(["--session", session] if session else []),
-                    ],
-                    input="Reply briefly.\n",
-                    cwd=work,
-                    env=environment,
-                    capture_output=True,
-                    text=True,
-                    timeout=45,
-                )
-                output = result.stdout + result.stderr
-                self.assertEqual(result.returncode, 0, output)
-                parsed = events(result.stdout)
-                header = next(e for e in parsed if e.get("type") == "session")
-                if session:
-                    self.assertEqual(header["id"], session)
-                session = header["id"]
-                messages = [
-                    e["message"]
-                    for e in parsed
-                    if e.get("type") == "message_end"
-                    and e.get("message", {}).get("role") == "assistant"
-                ]
-                self.assertTrue(messages, output)
-                self.assertEqual(messages[-1]["stopReason"], "stop", output)
-                self.assertIn(
-                    "plain answer",
-                    [c.get("text", "").strip() for c in messages[-1]["content"]],
-                    output,
-                )
-                if thinking == "off":
-                    self.assertEqual(
-                        executed_commands("pi", parsed), ["printf 'pi-tool-ok'"]
-                    )
-            self.assertEqual(len(runtime.requests), 3)
-            # Thinking off reaches the template as reasoning_effort "none".
-            self.assertEqual(
-                [options["enable_thinking"] for _, options in tokenizer.templates],
-                [False, False, True],
-            )
 
 
 if __name__ == "__main__":

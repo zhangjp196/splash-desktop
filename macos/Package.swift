@@ -8,7 +8,7 @@ import PackageDescription
 //
 // The target is SplashDesktop, so the executable inside the bundle is
 // SplashDesktop while the bundle, its display name and the volume read
-// "Splash Desktop" (dev/tools/package_dmg.py).
+// "Splash Desktop" (dev/tools/package_rust_dmg.sh).
 let package = Package(
     name: "SplashDesktop",
     platforms: [.macOS(.v14)],

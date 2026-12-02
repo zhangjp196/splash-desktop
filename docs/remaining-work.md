@@ -27,7 +27,7 @@
 
 ## 4. 明确不做
 
-`server/protocol.py`、`server/runtime.py` 与 `runtime/model/Runtime.cpp` 中的 `Runtime::Impl` 保持现状。把 1,500 行拆成两个 700 行文件没有可测量的收益,而 `Runtime::Impl` 是全树最热的代码;真正值得拆的边界是 `server.py` 那一处,已经完成。
+`runtime/model/Runtime.cpp` 中的 `Runtime::Impl` 保持现状。把大文件拆成两个文件没有可测量的收益,而 `Runtime::Impl` 是全树最热的代码。服务端现位于 `server-rs/`。
 
 **spilled-KV decode 的逐层 host step**(`runtime/model/KvBlockCache.cpp:341`、`runtime/model/QwenTarget.cpp:448`)不做实测,也不做优化(2026-11-12 明确)。背景账,留此备查:每层一个 resolve host step(`SpilledKvReads::verify` → `KvBlockCache::addResolve`),awake host step 一个加 2 个命令 buffer,48 层的 decode 命令占队列 512 个里的 97 个、48 次 runner 唤醒;后端测试的下限 pickup 9.4 µs + resume 68.7 µs 一步,按 48 层 ≈ 3.7 ms 一周期,对 27B 的周期(约 14–40 ms)是 10–25% 起。不做的原因:显然的改法被结构挡住(block list 由每层 indexer 在该层注意力之前产出,resolve 并不成每周期一个 host step),替代方案是把目录搬上 GPU 做成 kernel、或把 miss 的读挪到后台改变失败语义,两者都是大手术;而实测它需要 KV 真正溢出的环境(小模型上 `context_bounds.spilled` 恒为 0,结构性地测不到)。若未来 decode 周期明显变短、或 SSD 读延迟数量级下降,再重新评估。
 

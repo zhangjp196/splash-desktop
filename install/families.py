@@ -1,16 +1,13 @@
-"""The model families Splash serves, the DFlash2 draft released for each and
-the chat format the server reads and writes each one's output in.
+"""Model families, their released DFlash2 drafts and vision preprocessing.
 
 A target's family is the one the engine finds its configuration to describe,
 by the rules it holds every start to (upstream.check_model), never its
-repository's name.
+repository's name. The Rust server owns chat formatting.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-
-from server.chat_format import FLINT, INKLING2, QWEN, ChatFormat
 
 
 @dataclass(frozen=True)
@@ -24,9 +21,6 @@ class ModelFamily:
     # draft is released for the family: an installation names one with
     # --draft-model.
     draft_repo: str | None
-    # How the family's model reasons and calls tools, and the tokens it
-    # shares with the engine (server/chat_format.py).
-    chat_format: ChatFormat
     # Other repositories of the same checkpoint, tried after draft_repo when
     # it cannot be resolved (a z-lab mirror, for example). Their names are
     # data: compatibility is the checkpoint's own config, never its owner.
@@ -38,30 +32,31 @@ class ModelFamily:
 FAMILIES = (
     # Qwen3.8-4B and its fine-tunes, such as the Heretic ablation. No DFlash2
     # draft is released for it.
-    ModelFamily("Qwen3.8-4B", None, QWEN),
+    ModelFamily("Qwen3.8-4B", None),
     # Qwen3.5-9B and its fine-tunes, such as Ornith-1.5-9B. No DFlash2 draft is
     # released for it; auto serves it without one.
-    ModelFamily("Qwen3.5-9B", None, QWEN),
+    ModelFamily("Qwen3.5-9B", None),
     ModelFamily(
         "Qwen3.8-27B",
         "incoai/Qwen3.8-27B-DFlash2",
-        QWEN,
         draft_mirrors=("z-lab/Qwen3.8-27B-DFlash2",),
     ),
     ModelFamily(
         "Qwen3.6-35B-A3B",
         "incoai/Qwen3.6-35B-A3B-DFlash2",
-        QWEN,
         draft_mirrors=("z-lab/Qwen3.6-35B-A3B-DFlash2",),
     ),
     # Its fine-tune Ornith-1.5-122B is the family too, and the draft
     # released for it the family's.
-    ModelFamily("Qwen3.5-122B-A10B", "incoai/Ornith-1.5-122B-DFlash2", QWEN),
-    ModelFamily("Qwen3.8-Flash-Next", "incoai/Qwen3.8-Flash-Next-DFlash2", QWEN),
-    ModelFamily("Flint", "incoai/Flint-DFlash2", FLINT),
+    ModelFamily("Qwen3.5-122B-A10B", "incoai/Ornith-1.5-122B-DFlash2"),
+    ModelFamily("Qwen3.8-Flash-Next", "incoai/Qwen3.8-Flash-Next-DFlash2"),
+    ModelFamily("Flint", "incoai/Flint-DFlash2"),
     # Its vision tower is not served yet.
-    ModelFamily("Inkling-2-Mini", "incoai/Inkling-2-Mini-DFlash2", INKLING2,
-                image_processor="inkling2"),
+    ModelFamily(
+        "Inkling-2-Mini",
+        "incoai/Inkling-2-Mini-DFlash2",
+        image_processor="inkling2",
+    ),
 )
 
 

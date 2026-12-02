@@ -24,6 +24,9 @@ INSTALL_FILES = (
     "launcher.py",
     "clients.py",
     "paths.py",
+    "serve_options.py",
+    "serve_record.py",
+    "origins.py",
     "models.py",
     "hub.py",
     "families.py",
@@ -43,85 +46,23 @@ COMPLETION_FILES = (
     "splash.bash",
     "splash.fish",
 )
-SERVER_FILES = (
-    "__init__.py",
-    "server.py",
-    "serve.py",
-    "http_handler.py",
-    "http_server.py",
-    "routes.py",
-    "chat_assets.py",
-    "job.py",
-    "streamer.py",
-    "response_store.py",
-    "generation_options.py",
-    "image_prompts.py",
-    "backend.py",
-    "constraints.py",
-    "fast_tokenizer.py",
-    "output.py",
-    "frontend.py",
-    "compaction.py",
-    "chat_templates.py",
-    "judgments.py",
-    "diagnostics.py",
-    "chat_messages.py",
-    "routing.py",
-    "request_fields.py",
-    "chat_format.py",
-    "tool_schema.py",
-    "tokenization.py",
-    "json_codec.py",
-    "lru.py",
-    "latency.py",
-    "metrics.py",
-    "errors.py",
-    "runtime.py",
-    "protocol.py",
-    "images.py",
-    "documents.py",
-    "document_worker.py",
-    "http_security.py",
-    "connections.py",
-    "origins.py",
-    "serve_options.py",
-    "thinking.py",
-    "schema_validation.py",
-    "crash_trace.py",
-    "serve_record.py",
-    "chat.html",
-    "favicon.svg",
-)
-# How each API dialect answers (server/dialects).
-DIALECT_FILES = (
-    "__init__.py",
-    "anthropic.py",
-    "openai.py",
-    "responses.py",
-    "scoring.py",
-)
-CHAT_ASSET_FILES = (
-    "markdown-it-15.0.2.min.js",
-    "highlight-11.12.0.min.js",
-    "github-11.12.0.min.css",
-    "github-dark-11.12.0.min.css",
-)
 # Splash's license and the notices of the third-party code it ships.
 LICENSE_FILES = ("LICENSE", "THIRD_PARTY_NOTICES")
 # The GitHub repository releases are published from.
 REPOSITORY = "incoai/splash"
-# The engine's files in build/, and the host-step spin's library beside them
-# when the build has one: a Metal compiler that refuses its kernel leaves none
-# (Makefile, HOST_STEP_LIB), and the engine then runs awake host steps without
-# the spin.
+# The Rust service, built from server-rs, and the native engine files in
+# build/. The host-step spin is optional: a Metal compiler that refuses its
+# kernel leaves none (Makefile, HOST_STEP_LIB), and the engine then runs awake
+# host steps without the spin.
+SERVER_FILE = "splash-server"
 ENGINE_FILES = ("splash", "splash.metallib")
 OPTIONAL_ENGINE_FILES = ("host-step.metallib",)
 # Imports that exercise the staged runtime's native libraries and Splash's own
 # entry modules, run from the runtime's directory.
 SMOKE_IMPORTS = (
     "import sys; sys.path.insert(0, '.'); "
-    "import tokenizers, llguidance, numpy, PIL, huggingface_hub, pypdfium2; "
-    "import server.server, install.launcher"
+    "import tokenizers, huggingface_hub, pypdfium2; "
+    "import install.launcher"
 )
 
 
@@ -156,15 +97,16 @@ def stage_runtime(destination, version):
     for folder, names in (
         ("install", INSTALL_FILES),
         ("install/completions", COMPLETION_FILES),
-        ("server", SERVER_FILES),
-        ("server/dialects", DIALECT_FILES),
-        ("server/chat-assets", CHAT_ASSET_FILES),
         ("engine", ENGINE_FILES),
     ):
         (destination / folder).mkdir()
         source = ROOT / ("build" if folder == "engine" else folder)
         for name in names:
             shutil.copy2(source / name, destination / folder / name)
+    shutil.copy2(
+        ROOT / "server-rs/target/release" / SERVER_FILE,
+        destination / "engine" / SERVER_FILE,
+    )
     for name in OPTIONAL_ENGINE_FILES:
         if (ROOT / "build" / name).exists():
             shutil.copy2(ROOT / "build" / name, destination / "engine" / name)
@@ -178,8 +120,8 @@ def stage_runtime(destination, version):
 def build_runtime(destination, version):
     """Build the complete runtime in destination, an empty directory: the
     files stage_runtime copies and the standalone Python with
-    install/requirements.txt, smoke-tested in place. The release archive and
-    Splash.app (package_app.py) ship this tree as it is: it holds no bytecode
+    install/requirements.txt, smoke-tested in place. The release archive
+    ships this tree as it is: it holds no bytecode
     and no console script, and the runtime, which runs with
     PYTHONDONTWRITEBYTECODE=1, writes nothing into it."""
     distribution = python_distribution()
@@ -207,12 +149,10 @@ def build_runtime(destination, version):
     subprocess.run(
         [str(python), "-I", "-B", "-c", SMOKE_IMPORTS], cwd=destination, check=True
     )
-    # The server's entry point as the launcher starts it, which the
-    # import above does not run. Not isolated: -I would ignore PYTHONPATH.
+    # Exercise the packaged Rust server's public entry point.
     subprocess.run(
-        [str(python), "-B", "-P", "-m", "server.server", "--help"],
+        [str(destination / "engine" / SERVER_FILE), "--help"],
         cwd=destination,
-        env={**os.environ, "PYTHONPATH": str(destination)},
         check=True,
         stdout=subprocess.DEVNULL,
     )

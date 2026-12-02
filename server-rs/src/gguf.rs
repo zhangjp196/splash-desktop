@@ -86,9 +86,9 @@ impl Metadata {
         Ok(Self { values, tensors, data_offset })
     }
 
-    /// The typed scalar envelope consumed by the native engine's
-    /// `model-check gguf` command. Arrays and non-finite floats are omitted,
-    /// matching the Python installer adapter.
+    /// The typed metadata envelope consumed by the native engine's
+    /// `model-check gguf` command. Inkling2's required numeric arrays are
+    /// retained in the shape expected by the Python installer adapter.
     pub fn scalar_metadata(&self) -> Value {
         let (mut unsigned, mut float, mut string) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new());
         for (key, value) in &self.values {
@@ -103,7 +103,28 @@ impl Metadata {
                 _ => {}
             }
         }
-        serde_json::json!({"unsigned": unsigned, "float": float, "string": string})
+        let mut result = serde_json::json!({"unsigned": unsigned, "float": float, "string": string});
+        if self.values.get("general.architecture").and_then(Value::as_str) == Some("inkling2_loop") {
+            let prefix = "inkling2_loop.";
+            let mut arrays = serde_json::Map::new();
+            for name in ["attention.head_count", "attention.head_count_kv", "attention.sliding_window_pattern"] {
+                let key = format!("{prefix}{name}");
+                if let Some(values) = self.values.get(&key).and_then(Value::as_array) {
+                    let values = if name == "attention.sliding_window_pattern" {
+                        if values.iter().all(Value::is_boolean) {
+                            values.iter().map(|value| Value::from(value.as_bool().unwrap() as u8)).collect()
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        values.clone()
+                    };
+                    arrays.insert(key, Value::Array(values));
+                }
+            }
+            result.as_object_mut().unwrap().insert("arrays".into(), Value::Object(arrays));
+        }
+        result
     }
 
     fn string_value(&self, key: &str) -> Result<&str, String> {
@@ -460,6 +481,16 @@ fn ggml_type_layout(kind: u32) -> Option<(u64, u64)> {
 /// architectures into the engine's model-check config shape.
 pub fn model_config(metadata: &Metadata, vision: Option<&Metadata>) -> Result<Value, String> {
     let arch = metadata.string_value("general.architecture")?;
+    if arch == "inkling2_loop" {
+        let mut config = serde_json::json!({
+            "model_type": "inkling2_loop",
+            "text_config": inkling_loop_config(metadata, arch)?,
+        });
+        if let Some(vision) = vision {
+            config.as_object_mut().unwrap().insert("vision_config".into(), vision_config(vision)?);
+        }
+        return Ok(config);
+    }
     let (model_type, moe, flat) = match arch {
         "qwen35" => ("qwen3_5_text", false, false),
         "qwen35moe" => ("qwen3_5_moe_text", true, false),
@@ -580,8 +611,76 @@ fn format_types() -> BTreeSet<&'static str> {
 
 fn type_set(names: &[&'static str]) -> BTreeSet<&'static str> { names.iter().copied().collect() }
 
+fn inkling_loop_tensors(metadata: &Metadata, arch: &str) -> Result<BTreeMap<String, BTreeSet<&'static str>>, String> {
+    let layers = loaded_layers(metadata, arch)?;
+    let sliding = layer_pattern(metadata, arch, "attention.sliding_window_pattern", layers)?;
+    let start = metadata.positive(&format!("{arch}.loop.start"))?;
+    let end = metadata.positive(&format!("{arch}.loop.end"))?;
+    if start >= end || end > layers { return Err("invalid GGUF loop layer range".into()); }
+
+    let formats = format_types();
+    let norm = type_set(&["F32", "BF16", "F16"]);
+    let float_projection = type_set(&["F32", "BF16"]);
+    let mut router = formats.clone();
+    router.extend(float_projection.iter().copied());
+    let f32 = type_set(&["F32"]);
+    let mut tensors = BTreeMap::from([
+        ("token_embd.weight".into(), formats.clone()),
+        ("output_norm.weight".into(), norm.clone()),
+        ("output.weight".into(), formats.clone()),
+        ("token_embd_norm.weight".into(), norm.clone()),
+        ("output_res_query.weight".into(), f32.clone()),
+    ]);
+    for layer in 0..layers {
+        let mut parts = BTreeMap::<String, BTreeSet<&'static str>>::new();
+        for name in ["attn_q.weight", "attn_gate.weight", "attn_rel.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight", "ffn_down_exps.weight"] {
+            parts.insert(name.into(), formats.clone());
+        }
+        for name in ["attn_q_clip.weight", "attn_rel_clip.weight", "attn_rel_bias.weight", "attn_k_conv.weight", "attn_v_conv.weight", "attn_post_conv.weight", "ffn_res_query.weight", "exp_probs_b.bias", "ffn_post_conv.weight"] {
+            parts.insert(name.into(), f32.clone());
+        }
+        parts.insert("attn_sink_proj.weight".into(), float_projection.clone());
+        parts.insert("ffn_norm.weight".into(), norm.clone());
+        parts.insert("ffn_gate_inp.weight".into(), router.clone());
+        if layer > 0 {
+            parts.insert("attn_res_query.weight".into(), f32.clone());
+        }
+        if sliding[layer as usize] {
+            parts.insert("attn_norm.weight".into(), norm.clone());
+        } else {
+            for name in ["q", "k", "v"] {
+                parts.insert(format!("attn_{name}_inp_norm.weight"), norm.clone());
+            }
+            let mut conv_projection = formats.clone();
+            conv_projection.extend(float_projection.iter().copied());
+            for name in ["k", "v"] {
+                parts.insert(format!("attn_{name}_conv_proj.weight"), conv_projection.clone());
+            }
+        }
+        if metadata.tensors.contains_key(&format!("blk.{layer}.ffn_gate_up_exps.weight")) {
+            parts.insert("ffn_gate_up_exps.weight".into(), formats.clone());
+        } else {
+            parts.insert("ffn_gate_exps.weight".into(), formats.clone());
+            parts.insert("ffn_up_exps.weight".into(), formats.clone());
+        }
+        if start <= layer && layer < end {
+            parts.insert("loop_msg_query.weight".into(), f32.clone());
+            for gate in ["q", "k", "v", "ffn"] {
+                for projection in ["down", "forget", "gain"] {
+                    parts.insert(format!("loop_{gate}_ctrl_{projection}.weight"), float_projection.clone());
+                }
+            }
+        }
+        tensors.extend(parts.into_iter().map(|(name, types)| (format!("blk.{layer}.{name}"), types)));
+    }
+    Ok(tensors)
+}
+
 fn expected_tensors(metadata: &Metadata) -> Result<BTreeMap<String, BTreeSet<&'static str>>, String> {
     let arch = metadata.string_value("general.architecture")?;
+    if arch == "inkling2_loop" {
+        return inkling_loop_tensors(metadata, arch);
+    }
     let is_moe = matches!(arch, "qwen35moe" | "qwen4exp" | "flint");
     if !matches!(arch, "qwen35" | "qwen35moe" | "qwen4exp" | "flint") {
         return Err(format!("unsupported GGUF model architecture: {arch}"));
@@ -654,7 +753,20 @@ fn expected_tensors(metadata: &Metadata) -> Result<BTreeMap<String, BTreeSet<&'s
 
 fn require_arrays(metadata: &Metadata) -> Result<(), String> {
     let arch = metadata.string_value("general.architecture")?;
-    if arch == "qwen4exp" {
+    if arch == "inkling2_loop" {
+        let prefix = format!("{arch}.");
+        let expected = [
+            ("attention.head_count", Value::Array(vec![Value::from(24); 24])),
+            ("attention.head_count_kv", Value::Array(vec![Value::from(8); 24])),
+            ("attention.sliding_window_pattern", Value::Array((0..24).map(|i| Value::Bool(i % 6 != 5)).collect())),
+        ];
+        let mismatched = expected.iter().filter_map(|(key, value)| {
+            (metadata.values.get(&format!("{prefix}{key}")) != Some(value)).then_some(*key)
+        }).collect::<Vec<_>>();
+        if !mismatched.is_empty() {
+            return Err(format!("GGUF metadata does not match the target: {}", mismatched.join(", ")));
+        }
+    } else if arch == "qwen4exp" {
         let layers = loaded_layers(metadata, arch)?;
         let period = metadata.positive(&format!("{arch}.full_attention_interval"))?;
         let expected = (0..layers).map(|layer| Value::from(if (layer + 1) % period == 0 { 4 } else { 0 })).collect::<Vec<_>>();
@@ -717,12 +829,13 @@ pub fn tokenizer_files(metadata: &Metadata) -> Result<BTreeMap<String, Vec<u8>>,
     use tokenizers::{AddedToken, Tokenizer};
 
     if metadata.string_value("tokenizer.ggml.model")? != "gpt2" {
-        return Err("unsupported GGUF tokenizer profile; expected gpt2/qwen35 or gpt2/flint".into());
+        return Err("unsupported GGUF tokenizer profile; expected gpt2/qwen35, gpt2/flint or gpt2/inkling2".into());
     }
     let profile = match metadata.string_value("tokenizer.ggml.pre")? {
         "qwen35" => TokenizerProfile::Qwen35,
         "flint" => TokenizerProfile::Flint,
-        _ => return Err("unsupported GGUF tokenizer profile; expected gpt2/qwen35 or gpt2/flint".into()),
+        "inkling2" => TokenizerProfile::Inkling2,
+        _ => return Err("unsupported GGUF tokenizer profile; expected gpt2/qwen35, gpt2/flint or gpt2/inkling2".into()),
     };
     let tokens = metadata.array("tokenizer.ggml.tokens")?;
     let token_types = metadata.array("tokenizer.ggml.token_type")?;
@@ -764,7 +877,7 @@ pub fn tokenizer_files(metadata: &Metadata) -> Result<BTreeMap<String, Vec<u8>>,
             return Err(format!("GGUF automatic BOS/EOS insertion is unsupported: {key}"));
         }
     }
-    let model = BPE::builder().vocab_and_merges(vocab, pairs).build()
+    let model = BPE::builder().vocab_and_merges(vocab, pairs).ignore_merges(profile.ignore_merges()).build()
         .map_err(|_| "invalid GGUF BPE vocabulary or merges".to_owned())?;
     let mut tokenizer = Tokenizer::new(model);
     if profile.nfc() {
@@ -790,7 +903,7 @@ pub fn tokenizer_files(metadata: &Metadata) -> Result<BTreeMap<String, Vec<u8>>,
     let template = metadata.string_value("tokenizer.chat_template")?;
     if template.trim().is_empty() { return Err("GGUF chat template is empty".into()); }
     let architecture = metadata.string_value("general.architecture")?;
-    if !matches!(architecture, "qwen35" | "qwen35moe" | "qwen4exp" | "flint") {
+    if !matches!(architecture, "qwen35" | "qwen35moe" | "qwen4exp" | "flint" | "inkling2_loop") {
         return Err(format!("unsupported GGUF model architecture: {architecture}"));
     }
     let context = metadata.positive(&format!("{architecture}.context_length"))?;
@@ -846,9 +959,10 @@ fn special_token(
 }
 
 #[derive(Clone, Copy)]
-enum TokenizerProfile { Qwen35, Flint }
+enum TokenizerProfile { Qwen35, Flint, Inkling2 }
 impl TokenizerProfile {
     fn nfc(self) -> bool { matches!(self, Self::Qwen35) }
+    fn ignore_merges(self) -> bool { matches!(self, Self::Inkling2) }
     fn patterns(self) -> &'static [&'static str] {
         match self {
             Self::Qwen35 => &[r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"],
@@ -857,6 +971,7 @@ impl TokenizerProfile {
                 "[一-龥぀-ゟ゠-ヿ]+",
                 r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
             ],
+            Self::Inkling2 => &[r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"],
         }
     }
 }
@@ -888,6 +1003,47 @@ fn loaded_layers(metadata: &Metadata, arch: &str) -> Result<u64, String> {
     };
     if nextn >= layers { return Err("invalid GGUF NextN layer count".into()); }
     Ok(layers - nextn)
+}
+
+fn uniform_layer_value(metadata: &Metadata, arch: &str, name: &str, layers: u64) -> Result<u64, String> {
+    let key = format!("{arch}.attention.{name}");
+    let values = metadata.array(&key)?;
+    let first = values.first().and_then(Value::as_u64).filter(|value| *value > 0);
+    if values.len() as u64 != layers || first.is_none_or(|first| values.iter().any(|value| value.as_u64() != Some(first))) {
+        return Err(format!("missing or invalid GGUF metadata: {key}"));
+    }
+    Ok(first.unwrap())
+}
+
+fn inkling_loop_config(metadata: &Metadata, arch: &str) -> Result<Value, String> {
+    let layers = loaded_layers(metadata, arch)?;
+    let sliding = layer_pattern(metadata, arch, "attention.sliding_window_pattern", layers)?;
+    let start = metadata.positive(&format!("{arch}.loop.start"))?;
+    let end = metadata.positive(&format!("{arch}.loop.end"))?;
+    if start >= end || end > layers { return Err("invalid GGUF loop layer range".into()); }
+
+    Ok(serde_json::json!({
+        "model_type": "inkling2_loop_text",
+        "hidden_size": metadata.positive(&format!("{arch}.embedding_length"))?,
+        "model_max_length": metadata.positive(&format!("{arch}.context_length"))?,
+        "num_hidden_layers": layers,
+        "vocab_size": metadata.positive(&format!("{arch}.vocab_size"))?,
+        "unpadded_vocab_size": metadata.positive(&format!("{arch}.vocab_size_unpadded"))?,
+        "num_attention_heads": uniform_layer_value(metadata, arch, "head_count", layers)?,
+        "num_key_value_heads": uniform_layer_value(metadata, arch, "head_count_kv", layers)?,
+        "head_dim": metadata.positive(&format!("{arch}.attention.key_length"))?,
+        "sliding_window_size": metadata.positive(&format!("{arch}.attention.sliding_window"))?,
+        "local_layer_ids": sliding.iter().enumerate().filter_map(|(layer, slides)| slides.then_some(Value::from(layer as u64))).collect::<Vec<_>>(),
+        "num_experts_per_tok": metadata.positive(&format!("{arch}.expert_used_count"))?,
+        "intermediate_size": metadata.positive(&format!("{arch}.expert_feed_forward_length"))?,
+        "loop_config": {
+            "core_start": start,
+            "core_end": end,
+            "num_passes": metadata.positive(&format!("{arch}.loop.count"))?,
+            "gate_rank": metadata.positive(&format!("{arch}.loop.gate_rank"))?,
+            "is_varloop": metadata.boolean(&format!("{arch}.loop.varying"))?,
+        },
+    }))
 }
 
 fn add_flint_config(metadata: &Metadata, arch: &str, text: &mut serde_json::Map<String, Value>) -> Result<(), String> {
@@ -943,10 +1099,103 @@ fn flint_stop_tokens(metadata: &Metadata) -> Result<Vec<Value>, String> {
     Ok(stops)
 }
 
+fn vision_projector_type(vision: &Metadata) -> Result<&str, String> {
+    let root = vision.values.get("clip.projector_type").map(|value| {
+        value.as_str().ok_or_else(|| "missing or invalid GGUF metadata: clip.projector_type".to_owned())
+    }).transpose()?;
+    let nested = vision.values.get("clip.vision.projector_type").map(|value| {
+        value.as_str().ok_or_else(|| "missing or invalid GGUF metadata: clip.vision.projector_type".to_owned())
+    }).transpose()?;
+    if root.is_some() && nested.is_some() && root != nested {
+        return Err("unsupported GGUF vision architecture".into());
+    }
+    root.or(nested).ok_or_else(|| "missing or invalid GGUF metadata: clip.projector_type".into())
+}
+
+fn inkling2_vision_config(vision: &Metadata) -> Result<Value, String> {
+    for (key, expected) in [
+        ("clip.vision.image_size", 640),
+        ("clip.vision.patch_size", 20),
+        ("clip.vision.embedding_length", 1024),
+        ("clip.vision.block_count", 23),
+        ("clip.vision.attention.head_count", 16),
+        ("clip.vision.feed_forward_length", 4096),
+        ("clip.vision.projection_dim", 2304),
+        ("clip.vision.spatial_merge_size", 2),
+    ] {
+        if vision.positive(key)? != expected {
+            return Err(format!("unsupported GGUF Inkling2 vision metadata: {key}"));
+        }
+    }
+    let expected = Value::Array(vec![Value::from(0.5), Value::from(0.5), Value::from(0.5)]);
+    if vision.values.get("clip.vision.image_mean") != Some(&expected)
+        || vision.values.get("clip.vision.image_std") != Some(&expected) {
+        return Err("invalid GGUF Inkling2 vision normalization".into());
+    }
+    Ok(serde_json::json!({
+        "model_type": "inkling2_vision",
+        "text_hidden_size": 2304,
+        "temporal_patch_size": 2,
+        "native_patch_size": 20,
+        "adapter_merge_size": 2,
+        "projection_hidden_dim": 4096,
+        "projector_bias": false,
+        "hidden_size": 1024,
+        "num_hidden_layers": 23,
+        "num_attention_heads": 16,
+        "mlp_ratio": 4.0,
+        "posemb_grid_size": 32,
+        "layer_norm_eps": 1e-5,
+    }))
+}
+
+fn require_inkling2_vision_tensors(vision: &Metadata) -> Result<(), String> {
+    let (width, intermediate, patch, depth) = (1024u64, 4096u64, 20u64, 23u64);
+    let mut expected = BTreeMap::<String, Vec<u64>>::from([
+        ("v.class_embd".into(), vec![width]),
+        ("v.class_position_embd.weight".into(), vec![width]),
+        ("v.patch_embd.weight".into(), vec![width, 3, patch, patch]),
+        ("v.position_embd.weight".into(), vec![width, 32 * 32]),
+        ("v.pre_ln.bias".into(), vec![width]),
+        ("v.pre_ln.weight".into(), vec![width]),
+        ("mm.1.weight".into(), vec![intermediate, intermediate]),
+        ("mm.2.weight".into(), vec![2304, intermediate]),
+    ]);
+    for layer in 0..depth {
+        let prefix = format!("v.blk.{layer}.");
+        for name in ["ln1.bias", "ln1.weight", "ln2.bias", "ln2.weight", "ls1.weight", "ls2.weight"] {
+            expected.insert(format!("{prefix}{name}"), vec![width]);
+        }
+        expected.insert(format!("{prefix}ffn_up.bias"), vec![intermediate]);
+        expected.insert(format!("{prefix}ffn_up.weight"), vec![intermediate, width]);
+        expected.insert(format!("{prefix}ffn_down.bias"), vec![width]);
+        expected.insert(format!("{prefix}ffn_down.weight"), vec![width, intermediate]);
+        for attention in ["k", "out", "q", "v"] {
+            expected.insert(format!("{prefix}attn_{attention}.bias"), vec![width]);
+            expected.insert(format!("{prefix}attn_{attention}.weight"), vec![width, width]);
+        }
+    }
+    if vision.tensors.len() != expected.len() || vision.tensors.keys().any(|name| !expected.contains_key(name)) {
+        return Err("invalid GGUF Inkling2 vision tensor inventory".into());
+    }
+    for (name, shape) in expected {
+        let tensor = vision.tensors.get(&name).unwrap();
+        if tensor.extents.iter().rev().copied().collect::<Vec<_>>() != shape {
+            return Err(format!("invalid GGUF Inkling2 vision tensor shape: {name}"));
+        }
+    }
+    Ok(())
+}
+
 pub fn vision_config(vision: &Metadata) -> Result<Value, String> {
-    if vision.string_value("general.architecture")? != "clip"
-        || vision.string_value("clip.projector_type")? != "qwen3vl_merger"
-        || !vision.boolean("clip.use_gelu")? {
+    if vision.string_value("general.architecture")? != "clip" {
+        return Err("unsupported GGUF vision architecture".into());
+    }
+    let projector = vision_projector_type(vision)?;
+    if projector == "inkling2v" {
+        return inkling2_vision_config(vision);
+    }
+    if projector != "qwen3vl_merger" || !vision.boolean("clip.use_gelu")? {
         return Err("unsupported GGUF vision architecture".into());
     }
     let fields = [
@@ -978,21 +1227,33 @@ pub fn vision_config(vision: &Metadata) -> Result<Value, String> {
     Ok(Value::Object(result))
 }
 
-/// Validate a local Qwen3VL GGUF projector using the installer's accepted
-/// precision and processor rules before exposing it to the native loader.
+/// Validate a local GGUF projector's supported precision and processor rules
+/// before exposing it to the native loader.
 pub fn require_vision_loadable(vision: &Metadata) -> Result<(), String> {
     if vision.string_value("general.architecture")? != "clip" {
         return Err("unsupported GGUF vision projector architecture".into());
     }
+    let projector = vision_projector_type(vision)?;
     let types = vision.tensors.values().map(|tensor| {
         tensor_type_name(tensor.kind).unwrap_or("unknown")
     }).collect::<BTreeSet<_>>();
-    let accepted = ["BF16", "F32", "F16", "Q8_0"].into_iter().collect::<BTreeSet<_>>();
+    let accepted = if projector == "inkling2v" {
+        ["BF16", "F32"].into_iter().collect::<BTreeSet<_>>()
+    } else {
+        ["BF16", "F32", "F16", "Q8_0"].into_iter().collect::<BTreeSet<_>>()
+    };
     if types.is_empty() || !types.is_subset(&accepted) {
         let found = if types.is_empty() { "no tensors".to_owned() } else { types.iter().copied().collect::<Vec<_>>().join(", ") };
         return Err(format!("vision projector has unsupported tensor types: {found}"));
     }
     let config = vision_config(vision)?;
+    if projector == "inkling2v" {
+        if vision.string_value("clip.vision.projector_type")? != "inkling2v" {
+            return Err("unsupported GGUF vision architecture".into());
+        }
+        require_inkling2_vision_tensors(vision)?;
+        return Ok(());
+    }
     let processor = [
         ("patch_size", Value::from(16)),
         ("temporal_patch_size", Value::from(2)),

@@ -7,7 +7,7 @@ import re
 import unittest
 from pathlib import Path
 
-from server import serve_options
+from install import serve_options
 
 REPO = Path(__file__).resolve().parents[3]
 

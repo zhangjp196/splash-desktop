@@ -127,7 +127,7 @@ CONCRETE_MODEL_HEADERS = (
 # exposes no model internals; ANE programs run on Metal's buffers; kernels
 # are the shaders and their ABI headers.
 LAYERS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
-    ("frontend", ("server/", "splash", "install/", "macos/"), ()),
+    ("frontend", ("splash", "install/", "macos/"), ()),
     ("startup", ("runtime/main.mm",), ("engine assembly", "engine", "shared")),
     (
         "engine assembly",
@@ -568,94 +568,9 @@ def check_concrete_types(name: str, text: str, role: str) -> list[str]:
     ]
 
 
-def imported_module(call: ast.Call) -> str | None:
-    """The module an importlib.import_module or __import__ call names."""
-    name = getattr(call.func, "attr", getattr(call.func, "id", None))
-    if name in ("import_module", "__import__") and call.args:
-        argument = call.args[0]
-        if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
-            return argument.value
-    return None
-
-
-def absolute_module(name: str, package: str) -> str:
-    """The full name of a module that a module of package names, relatively
-    or not."""
-    level = len(name) - len(name.lstrip("."))
-    if not level:
-        return name
-    base = package.rsplit(".", level - 1)[0]
-    return f"{base}.{name[level:]}" if name[level:] else base
-
-
-def imported_modules(tree: ast.AST, package: str) -> set[str]:
-    """The full names of the modules a module of package imports. A name
-    imported from a module may be a submodule of it, so it counts as one."""
-    modules = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            base = absolute_module("." * node.level + (node.module or ""), package)
-            modules.add(base)
-            modules.update(f"{base}.{alias.name}" for alias in node.names)
-        elif isinstance(node, ast.Import):
-            modules.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.Call) and (module := imported_module(node)):
-            modules.add(absolute_module(module, package))
-    return modules
-
-
-def check_server_dependencies() -> list[str]:
-    # Request bridges and model-output handling must not import HTTP, prompt
-    # preparation or the dialects that render answers. The wire transport
-    # stays independent of those adapters. The dialects (server/dialects)
-    # read a request and render a generation the handler collects, and reach
-    # the engine through nothing else. Each API has one owner: a dialect
-    # imports no other dialect, and frontend and chat_messages, which every
-    # dialect reaches, import none.
-    upper = {"frontend", "chat_messages", "dialects"}
-    forbidden = {
-        "backend": upper,
-        "constraints": {*upper, "backend", "output"},
-        "output": {*upper, "backend", "constraints"},
-        "runtime": {*upper, "backend", "constraints", "output"},
-        "frontend": {"dialects"},
-        "chat_messages": {"frontend", "dialects"},
-        "dialects": {"frontend", "backend", "runtime"},
-    }
-    errors = []
-    for path in sorted((ROOT / "server").rglob("*.py")):
-        # A module of a subpackage is held to its subpackage's rule.
-        layer = path.relative_to(ROOT / "server").with_suffix("").parts[0]
-        if layer == "server":
-            continue
-        blocked = {"server", *forbidden.get(layer, ())}
-        package = ".".join(path.relative_to(ROOT).parent.parts)
-        modules = imported_modules(ast.parse(path.read_text()), package)
-        if layer == "dialects" and path.name != "__init__.py":
-            dialects = {
-                module.split(".")[2]
-                for module in modules
-                if module.startswith("server.dialects.")
-            }
-            errors.extend(
-                f"{relative(path)}: imports sibling dialect {name}"
-                for name in sorted(dialects)
-            )
-        # With server/ on the path a bare name imports a server module too.
-        dependencies = {
-            module.removeprefix("server.").split(".")[0]
-            for module in modules
-            if module != "server"
-        }
-        for dependency in sorted(dependencies & blocked):
-            errors.append(f"{relative(path)}: imports upper serving layer {dependency}")
-    return errors
-
-
 def check_package_imports() -> list[str]:
-    # The server and the installer each import their own modules one way,
-    # relatively, never by their package's name. The installer's script
-    # entry points name their package in a PEP 366 header, their one use of
+    # Installer modules import their own package relatively. Script entry
+    # points name the package in a PEP 366 header, their one use of
     # __package__.
     header = ast.dump(
         ast.parse('__name__ == "__main__" and not __package__', mode="eval").body
@@ -667,47 +582,44 @@ def check_package_imports() -> list[str]:
         "install/cached.py",
         "install/families.py",
     }
+    package = "install"
+    paths = sorted((ROOT / package).rglob("*.py"))
+    own_names = {
+        package,
+        *(
+            path.relative_to(ROOT / package).with_suffix("").parts[0]
+            for path in paths
+        ),
+    }
     errors = []
-    for package in ("server", "install"):
-        # A package's subpackages are its own modules too.
-        paths = sorted((ROOT / package).rglob("*.py"))
-        own_names = {
-            package,
-            *(
-                path.relative_to(ROOT / package).with_suffix("").parts[0]
-                for path in paths
-            ),
-        }
-        for path in paths:
-            name = relative(path)
-            tree = ast.parse(path.read_text())
-            allowed = set()
-            if name in entry_points:
-                allowed = {
-                    id(node)
-                    for statement in tree.body
-                    if isinstance(statement, ast.If)
-                    and ast.dump(statement.test) == header
-                    for node in ast.walk(statement)
-                }
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and not node.level:
-                    modules = [node.module]
-                elif isinstance(node, ast.Import):
-                    modules = [alias.name for alias in node.names]
-                else:
-                    modules = []
-                for module in modules:
-                    if module.split(".")[0] in own_names:
-                        errors.append(
-                            f"{name}: imports {module} without a relative import"
-                        )
-                if (
-                    isinstance(node, ast.Name)
-                    and node.id == "__package__"
-                    and id(node) not in allowed
-                ):
-                    errors.append(f"{name}: reads __package__")
+    for path in paths:
+        name = relative(path)
+        tree = ast.parse(path.read_text())
+        allowed = set()
+        if name in entry_points:
+            allowed = {
+                id(node)
+                for statement in tree.body
+                if isinstance(statement, ast.If)
+                and ast.dump(statement.test) == header
+                for node in ast.walk(statement)
+            }
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and not node.level:
+                modules = [node.module]
+            elif isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            else:
+                modules = []
+            for module in modules:
+                if module.split(".")[0] in own_names:
+                    errors.append(f"{name}: imports {module} without a relative import")
+            if (
+                isinstance(node, ast.Name)
+                and node.id == "__package__"
+                and id(node) not in allowed
+            ):
+                errors.append(f"{name}: reads __package__")
     return errors
 
 
@@ -744,7 +656,7 @@ def check_frontend() -> list[str]:
 
 
 def check() -> list[str]:
-    errors = check_server_dependencies() + check_package_imports() + check_workflows()
+    errors = check_package_imports() + check_workflows()
     client_names = re.compile(r"\b(?:Claude Code|OpenCode|Codex|Hermes)\b", re.I)
 
     for path in production_sources():
@@ -782,7 +694,7 @@ def check() -> list[str]:
                 f"{name}: production backend contains client-specific behavior"
             )
         # Every timeout and duration counts time the Mac is awake, as the
-        # server's time.monotonic() does.
+        # service's monotonic clock does.
         if SLEEP_COUNTING_CLOCK.search(text):
             errors.append(f"{name}: measures time on a clock that counts sleep")
         if ATTACHED_RESIDENCY_SET.search(text):

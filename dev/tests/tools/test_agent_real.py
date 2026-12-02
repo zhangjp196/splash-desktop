@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from dev.tests import agent_real as agent
-from server import serve_options
+from install import serve_options
 
 MODEL_IDS = (
     "mlx-community/Qwen3.8-27B-4bit",

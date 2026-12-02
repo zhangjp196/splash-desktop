@@ -3,8 +3,7 @@
 Version 1.10.7 completes the desktop distribution's move from the Python
 server to the Rust server. The macOS DMG bundles the Rust server and native
 inference engine; running the app no longer requires a Python runtime. The
-Python implementation remains in the repository as a compatibility oracle
-for behavior that has not yet moved to Rust.
+former Python server and its server-specific test suite have since been removed.
 
 ## What changed from the Python desktop build
 

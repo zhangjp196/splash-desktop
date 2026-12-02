@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT))
 
 from install import assembly  # noqa: E402
 from install import models as model_artifacts  # noqa: E402
-from server import serve_options  # noqa: E402
+from install import serve_options  # noqa: E402
 
 
 class SmokeFailure(RuntimeError):
@@ -98,23 +98,22 @@ class RealServer:
         cache_dir when one is given."""
         model_root = arguments.model_root.resolve()
         binary = arguments.binary.resolve()
+        server_binary = arguments.server_binary.resolve()
         self.port = available_port()
         self.log = tempfile.NamedTemporaryFile(
             mode="w+", prefix="splash-http-smoke-", suffix=".log"
         )
         command = [
-            sys.executable,
-            "-m",
-            "server.server",
+            str(server_binary),
+            "serve",
+            "--model-dir",
             str(model_root),
+            "--binary",
+            str(binary),
             "--host",
             "127.0.0.1",
             "--port",
             str(self.port),
-            "--binary",
-            str(binary),
-            "--model",
-            arguments.model,
         ]
         if arguments.max_context is not None:
             command.extend(("--max-context", str(arguments.max_context)))
@@ -478,8 +477,7 @@ def run_images(port: int, model: str, nonce: str) -> None:
     print("responses image input: PASS", flush=True)
 
 
-# What a server without vision answers an image or PDF with
-# (server/chat_messages.py, VISION_UNAVAILABLE).
+# What the Rust server answers an image or PDF without vision.
 VISION_UNAVAILABLE = "this model is serving without vision"
 LATER_SYSTEM_UNSUPPORTED = "does not accept system messages after the first message"
 # Where the chat template probe of /status says later system messages go.
@@ -1760,6 +1758,12 @@ def run_persistent_cache(arguments) -> None:
 
 
 def add_server_arguments(parser):
+    parser.add_argument(
+        "--server-binary",
+        type=Path,
+        default=ROOT / "server-rs/target/release/splash-server",
+        help="Rust HTTP server executable",
+    )
     parser.add_argument("--binary", type=Path, default=ROOT / "build/splash")
     parser.add_argument(
         "--model-root",

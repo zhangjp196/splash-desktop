@@ -13,6 +13,7 @@ use base64::Engine as _;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader};
 
+use crate::protocol::{ImageProcessor, INKLING_TILE_SIZE};
 use crate::support::lru::LruCache;
 use crate::support::sha256;
 
@@ -61,9 +62,16 @@ impl fmt::Display for ImageError {
 
 impl std::error::Error for ImageError {}
 
-/// One image, ready for the engine: its patch grid, the row-major uint8
-/// RGB pixels of the resized image, and the first two little-endian words
-/// of the pixels' digest.
+/// The tile side of the Inkling 2 processor, in pixels.
+const INKLING_TILE: u64 = INKLING_TILE_SIZE as u64;
+
+/// One image, ready for the engine: its patch grid, the pixels the span
+/// carries, and the first two little-endian words of the pixels' digest.
+///
+/// A Qwen image holds row-major uint8 RGB of its resized grid; an Inkling
+/// image holds 40-pixel tiles of little-endian f32 RGB in tile order. The
+/// processor travels with the pixels so the span and the token count keep
+/// the geometry each processor expects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedImage {
     pub grid_height: u32,
@@ -71,12 +79,17 @@ pub struct PreparedImage {
     pub pixels: Vec<u8>,
     pub digest_lo: u64,
     pub digest_hi: u64,
+    pub processor: ImageProcessor,
 }
 
 impl PreparedImage {
-    /// Merged language tokens the image occupies.
+    /// Language tokens the image occupies: Qwen merges each 2x2 patch grid
+    /// cell into one token, Inkling one per tile grid cell.
     pub fn tokens(&self) -> u32 {
-        (self.grid_height / MERGE) * (self.grid_width / MERGE)
+        match self.processor {
+            ImageProcessor::Qwen => (self.grid_height / MERGE) * (self.grid_width / MERGE),
+            ImageProcessor::Inkling => self.grid_height * self.grid_width,
+        }
     }
 }
 
@@ -198,6 +211,132 @@ fn prepare_limited(
         pixels,
         digest_lo,
         digest_hi,
+        processor: ImageProcessor::Qwen,
+    })
+}
+
+/// Prepare Inkling-2's 40px tiles without adapting them to Qwen's grid.
+///
+/// Each tile contains four 20px patches and becomes one language token. The
+/// raw RGB image is padded with -1 before rescaling and normalization;
+/// transparent pixels are composited over Inkling's 8px 204/153 checkerboard.
+/// Images exceeding the padded pixel budget are rejected, never resized.
+pub fn prepare_inkling(payload: &[u8], max_pixels: u32) -> Result<PreparedImage, ImageError> {
+    prepare_inkling_limited(payload, max_pixels, MAX_SOURCE_PIXELS)
+}
+
+/// [`prepare_inkling`] against its own source-pixel limit, which the tests
+/// shrink.
+fn prepare_inkling_limited(
+    payload: &[u8],
+    max_pixels: u32,
+    source_limit: u64,
+) -> Result<PreparedImage, ImageError> {
+    if max_pixels == 0 || max_pixels > MAX_PIXELS {
+        return Err(ImageError::invalid("invalid image pixel budget"));
+    }
+    if payload.len() > MAX_IMAGE_BYTES {
+        return Err(ImageError::invalid("image exceeds the size limit"));
+    }
+    let mut image = decode(payload, source_limit)?;
+    // Cameras store the sensor's orientation and an EXIF tag that turns it
+    // upright for display; show the model the upright one. A malformed tag
+    // leaves the stored orientation.
+    if let Some(orientation) = exif_orientation(payload) {
+        image.apply_orientation(orientation);
+    }
+    let width = image.width();
+    let height = image.height();
+    let (long, short) = (u64::from(width.max(height)), u64::from(width.min(height)));
+    if width == 0 || height == 0 || long > short.saturating_mul(200) {
+        return Err(ImageError::invalid(
+            "absolute aspect ratio must be smaller than 200",
+        ));
+    }
+    let padded_width = (u64::from(width) + INKLING_TILE - 1) / INKLING_TILE * INKLING_TILE;
+    let padded_height = (u64::from(height) + INKLING_TILE - 1) / INKLING_TILE * INKLING_TILE;
+    // Inkling never resizes: an image whose padding overruns the budget is
+    // refused rather than adapted to Qwen's grid.
+    if padded_width * padded_height > u64::from(max_pixels) {
+        return Err(ImageError::invalid("padded image exceeds the pixel limit"));
+    }
+    let (padded_width, padded_height) = (padded_width as usize, padded_height as usize);
+    let (width, height) = (width as usize, height as usize);
+
+    // The 8px checkerboard transparency composites over: 204 where the
+    // square's parity is even, 153 where it is odd.
+    let mut background = vec![0u8; padded_width * padded_height * 3];
+    for y in 0..padded_height {
+        for x in 0..padded_width {
+            let value = if (x / 8 + y / 8) % 2 == 0 { 204u8 } else { 153u8 };
+            let offset = (y * padded_width + x) * 3;
+            background[offset..offset + 3].fill(value);
+        }
+    }
+    // Pillow's `paste` with an alpha mask: rounded (source * alpha +
+    // background * (255 - alpha)) / 255 per channel.
+    let rgba = image.to_rgba8();
+    for y in 0..height {
+        for x in 0..width {
+            let source = rgba.get_pixel(x as u32, y as u32).0;
+            let alpha = u32::from(source[3]);
+            if alpha == 0 {
+                continue;
+            }
+            let offset = (y * padded_width + x) * 3;
+            for channel in 0..3 {
+                let back = u32::from(background[offset + channel]);
+                background[offset + channel] = ((u32::from(source[channel]) * alpha
+                    + back * (255 - alpha)
+                    + 127)
+                    / 255) as u8;
+            }
+        }
+    }
+
+    // Padding is raw -1 before the 1/255 rescale and normalization.
+    let padding = ((-1.0f64 / 255.0 - 0.5) / 0.5) as f32;
+    let grid_height = (padded_height / INKLING_TILE as usize) as u32;
+    let grid_width = (padded_width / INKLING_TILE as usize) as u32;
+    let tile = INKLING_TILE as usize;
+    // Upstream emits [grid rows, grid columns, 40, 40, RGB] as little-endian
+    // f32.
+    let mut pixels = Vec::with_capacity(padded_width * padded_height * 3 * 4);
+    for tile_y in 0..grid_height as usize {
+        for tile_x in 0..grid_width as usize {
+            for row in 0..tile {
+                let y = tile_y * tile + row;
+                for x in tile_x * tile..(tile_x + 1) * tile {
+                    if x >= width || y >= height {
+                        for _ in 0..3 {
+                            pixels.extend_from_slice(&padding.to_le_bytes());
+                        }
+                        continue;
+                    }
+                    let offset = (y * padded_width + x) * 3;
+                    for channel in &background[offset..offset + 3] {
+                        let value = ((f64::from(*channel) / 255.0 - 0.5) / 0.5) as f32;
+                        pixels.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
+            }
+        }
+    }
+    let mut digest_input = Vec::with_capacity(16 + pixels.len());
+    digest_input.extend_from_slice(b"inkling2");
+    digest_input.extend_from_slice(&grid_height.to_le_bytes());
+    digest_input.extend_from_slice(&grid_width.to_le_bytes());
+    digest_input.extend_from_slice(&pixels);
+    let digest = sha256::digest(&digest_input);
+    let digest_lo = u64::from_le_bytes(digest[..8].try_into().expect("digest head"));
+    let digest_hi = u64::from_le_bytes(digest[8..16].try_into().expect("digest head"));
+    Ok(PreparedImage {
+        grid_height,
+        grid_width,
+        pixels,
+        digest_lo,
+        digest_hi,
+        processor: ImageProcessor::Inkling,
     })
 }
 
@@ -462,11 +601,29 @@ impl ImageCache {
         }
     }
 
-    /// The prepared image for `payload` at `max_pixels`, cached by
-    /// sha256(le-u32 max_pixels ++ payload); a miss decodes outside the
-    /// lock and inserts under it.
+    /// The prepared image for `payload` at `max_pixels` under the Qwen
+    /// processor, cached by sha256("qwen" ++ le-u32 max_pixels ++ payload).
     pub fn prepare(&self, payload: &[u8], max_pixels: u32) -> Result<PreparedImage, ImageError> {
-        let mut key_input = Vec::with_capacity(4 + payload.len());
+        self.prepare_with_processor(payload, max_pixels, ImageProcessor::Qwen)
+    }
+
+    /// The prepared image for `payload` at `max_pixels` under `processor`,
+    /// cached by sha256(processor name ++ le-u32 max_pixels ++ payload); a
+    /// miss decodes outside the lock and inserts under it. The processor is
+    /// part of the key, so the same bytes prepared for Qwen and for Inkling
+    /// are distinct entries with distinct geometry and pixels.
+    pub fn prepare_with_processor(
+        &self,
+        payload: &[u8],
+        max_pixels: u32,
+        processor: ImageProcessor,
+    ) -> Result<PreparedImage, ImageError> {
+        let processor_name = match processor {
+            ImageProcessor::Qwen => "qwen",
+            ImageProcessor::Inkling => "inkling2",
+        };
+        let mut key_input = Vec::with_capacity(processor_name.len() + 4 + payload.len());
+        key_input.extend_from_slice(processor_name.as_bytes());
         key_input.extend_from_slice(&max_pixels.to_le_bytes());
         key_input.extend_from_slice(payload);
         let key = sha256::digest(&key_input);
@@ -476,7 +633,10 @@ impl ImageCache {
                 return Ok(cached.clone());
             }
         }
-        let prepared = prepare(payload, max_pixels)?;
+        let prepared = match processor {
+            ImageProcessor::Qwen => prepare(payload, max_pixels)?,
+            ImageProcessor::Inkling => prepare_inkling(payload, max_pixels)?,
+        };
         let mut state = self.state.lock().expect("image cache lock");
         state.entries.put(key, prepared.clone(), prepared.pixels.len());
         Ok(prepared)
@@ -938,6 +1098,7 @@ mod tests {
             pixels: b"abcd".to_vec(),
             digest_lo: 0,
             digest_hi: 0,
+            processor: ImageProcessor::Qwen,
         };
         let mut first = cache.request_batch();
         let mut second = cache.request_batch();
@@ -967,6 +1128,7 @@ mod tests {
             pixels: b"abcd".to_vec(),
             digest_lo: 0,
             digest_hi: 0,
+            processor: ImageProcessor::Qwen,
         };
         let prepare_then_fail = || -> Result<(), ImageError> {
             let mut batch = cache.request_batch();
@@ -986,6 +1148,7 @@ mod tests {
             pixels: b"abcd".to_vec(),
             digest_lo: 0,
             digest_hi: 0,
+            processor: ImageProcessor::Qwen,
         };
         let mut batches: Vec<_> = (0..16).map(|_| cache.request_batch()).collect();
         let admitted = std::sync::Mutex::new(0usize);

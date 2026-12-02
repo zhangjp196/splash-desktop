@@ -44,8 +44,9 @@ struct ImagePlan final {
 };
 
 // A model's weights in memory: each image in a buffer of its own, written
-// from its sources by its writer, which keeps them open. The memory can be
-// released and restored, an image at a time in load order, while every view
+// from its sources by its writer, which keeps them open. When a prepared image
+// cache is available, a file mapping backs the buffer instead. The memory can
+// be released and restored, an image at a time in load order, while every view
 // of it stays the same handle: a command that binds a view of released memory
 // fails (MetalBackend::releaseMemory). Every image's file records
 // contentIdentity, what the sources hold (ModelDescriptor::sourceIdentity).
@@ -56,7 +57,7 @@ public:
   WeightImages(const WeightImages &) = delete;
   WeightImages &operator=(const WeightImages &) = delete;
 
-  // Allocates the image's buffer, writes it and returns its file.
+  // Reuses a prepared image or writes one from its sources, then returns its file.
   [[nodiscard]] WeightFile load(ImagePlan image);
   // What every image's file records the sources hold.
   [[nodiscard]] const std::string &contentIdentity() const noexcept { return contentIdentity_; }
@@ -77,11 +78,13 @@ private:
     std::string component;
     metal::MetalBuffer buffer;
     ImageWriter write;
+    bool cacheBacked = false;
   };
   metal::MetalBackend *backend_;
   std::string contentIdentity_;
   std::vector<Image> images_;
   bool released_ = false;
+  bool cacheNoticeLogged_ = false;
   // The images restore() has written back since release().
   size_t restored_ = 0;
 };

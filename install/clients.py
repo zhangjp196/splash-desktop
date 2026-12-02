@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from server import serve_options
+from . import serve_options
 
 INSTALL_URLS = {
     "claude": "https://code.claude.com/docs/en/overview",

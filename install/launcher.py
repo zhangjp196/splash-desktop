@@ -21,11 +21,8 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = "install"
 
-# The options serve shares with the server, in modules of the standard
-# library alone: the launcher runs before .venv exists.
-from server import serve_options, serve_record
-
-from . import clients, paths
+# The CLI validates and forwards Rust server options before .venv exists.
+from . import clients, paths, serve_options, serve_record
 from . import models as model_artifacts
 
 ROOT = paths.ROOT
@@ -112,7 +109,7 @@ def _ensure_runtime():
                 fcntl.flock(lock, fcntl.LOCK_EX)
             for command in (
                 ["make", "platform-check", "install-environment"],
-                ["make", "-j4", "all"],
+                ["make", "-j4", "all", "build-rust-server"],
             ):
                 if subprocess.run(
                     command, cwd=ROOT, pass_fds=(lock.fileno(),)
@@ -287,21 +284,13 @@ def _serve(args, selection, installation, lock, record):
     except LauncherError as error:
         error.kind = serve_record.INSTALL
         raise
-    # The server package of this installation, from any working
-    # directory: -P keeps the directory, which may hold a package of the
-    # same name, off sys.path, and PYTHONPATH names the root. The server
-    # holds the assembly the selection link names when it starts, and
-    # serves from it until it exits, however an installation advances the
-    # link meanwhile.
+    # The Rust process resolves the prepared assembly through this selection
+    # link, then holds it open for the life of the service.
     command = [
-        str(paths.PYTHON),
-        "-u",
-        "-P",
-        "-m",
-        "server.server",
+        str(paths.SERVER),
+        "serve",
+        "--model-dir",
         str(selection.link),
-        "--model",
-        selection.model,
         "--binary",
         str(paths.BINARY),
         "--port",
@@ -310,13 +299,14 @@ def _serve(args, selection, installation, lock, record):
         str(record),
         *serve_options.serve_argv(args),
     ]
-    environment = dict(
-        os.environ,
-        PYTHONUNBUFFERED="1",
-        TRANSFORMERS_VERBOSITY="error",
-        PYTHONPATH=str(ROOT),
-        **serve_options.serve_environment(args),
-    )
+    environment = dict(os.environ, **serve_options.serve_environment(args))
+    if not environment.get("SPLASH_PDFIUM_PATH"):
+        python_root = paths.PYTHON.parent.parent
+        libraries = sorted(
+            python_root.glob("lib/python*/site-packages/pypdfium2_raw/libpdfium.dylib")
+        )
+        if libraries:
+            environment["SPLASH_PDFIUM_PATH"] = str(libraries[-1])
     os.set_inheritable(installation.fileno(), True)
     os.set_inheritable(lock.fileno(), True)
     # The exec resets the handlers; the server unblocks the signals once

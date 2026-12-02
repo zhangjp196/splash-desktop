@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from server import serve_record
+from install import serve_record
 
 
 class ServeRecordTests(unittest.TestCase):

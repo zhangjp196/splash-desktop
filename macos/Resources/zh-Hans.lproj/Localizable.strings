@@ -15,6 +15,17 @@
 "section.schedule.help" = "准入、并发与草稿校验。";
 "field.target" = "目标";
 "field.target.prompt" = "GGUF 文件或 MLX 模型文件夹";
+"weight_cache.title" = "模型权重缓存";
+"weight_cache.field" = "已准备的权重图像";
+"weight_cache.help" = "首次启动生成并保存在 ~/Library/Caches/Splash/weight-images；会额外占用约一份权重空间，后续启动可直接复用。清理后下次启动会重新生成。";
+"weight_cache.clear" = "清理缓存…";
+"weight_cache.confirm_title" = "清理模型权重缓存？";
+"weight_cache.confirm_message" = "将删除所有模型已准备的权重图像并释放磁盘空间。下次启动时会重新生成缓存。";
+"weight_cache.cleared" = "模型权重缓存已清理。";
+"weight_cache.failed" = "清理失败：%@";
+"weight_cache.cancel" = "取消";
+"weight_cache.alert_title" = "模型权重缓存";
+"weight_cache.ok" = "好";
 "field.draft" = "Draft 文件夹";
 "field.draft.prompt" = "匹配的 DFlash2 检查点（留空则自动下载）";
 "field.mmproj" = "视觉投影器（GGUF）";

@@ -492,8 +492,8 @@ Besides:
   model that opens its reasoning itself, as Flint does, which closes it before
   a call.
 
-`dev/tests/server/test_tool_call_reading.py` holds model outputs with the calls
-and content they read as, and `dev/tests/server/test_chat_formats.py` Flint's.
+`server-rs/tests/projector.rs`, `server-rs/tests/output.rs` and
+`server-rs/tests/chat_format.rs` cover output parsing and chat formats.
 
 A strict tool's schema is checked against its JSON Schema dialect on arrival,
 and every tool's arguments are framed through schema composition and local
@@ -692,8 +692,8 @@ an empty think block, `<think></think>`, and the answer slots are read after it,
 where its answer starts. Besides the row it takes `model`, `timeout`,
 `priority` and `cache_salt` as the generation APIs do ([request
 fields](#request-fields)); other generation controls return errors rather than
-silently changing the scoring protocol. SemIf-derived code retains its MIT
-notice in `server/judgments.py`.
+silently changing the scoring protocol. The Rust implementation is in
+`server-rs/src/serve/scoring.rs`.
 
 `POST /v1/systemone` requires the served `model`, a string/object/array `state`,
 and a nonempty `questions` map, and takes `cache_salt` as the generation APIs

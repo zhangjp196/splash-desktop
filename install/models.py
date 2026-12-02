@@ -39,11 +39,9 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = "install"
 
-# The model ID syntax, which --model shares with the server, in modules of
-# the standard library alone: the launcher imports this before .venv exists.
-from server import serve_options
-
-from . import paths
+# The model ID syntax shared by the CLI and installer; the launcher imports
+# it before .venv exists.
+from . import paths, serve_options
 
 MODELS = paths.MODELS
 # The bound on one JSON metadata file the installer reads, a larger one being

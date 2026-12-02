@@ -12,20 +12,34 @@ use std::io::Read;
 
 use serde_json::Value;
 
+use crate::chat_format::ChatFormat;
 use crate::chat_messages::IMAGE_PAD_TOKEN;
 use crate::images::images::{decode_data_url, ImageCache, ImageError, PreparedImage, RequestImages};
 use crate::protocol::{
-    ImageSpan, IMAGE_SPAN_BYTES, MAX_FRAME_PAYLOAD_BYTES, MAX_IMAGE_SPANS,
+    ImageProcessor, ImageSpan, IMAGE_SPAN_BYTES, MAX_FRAME_PAYLOAD_BYTES, MAX_IMAGE_SPANS,
     MAX_THINKING_END_TOKENS, REQUEST_FIXED_BYTES,
 };
 use crate::support::errors::{ApiError, ContextLength};
 use crate::templates::render::ChatTemplateError;
 use crate::tokenization::fast::{FastTokenizer, TokenizerError};
 
+/// The format's placeholder for one image: the chat format's own where it
+/// states one, else the fork's fixed pad of the Qwen templates.
+pub fn image_pad(format: &ChatFormat) -> &'static str {
+    format.image_pad.unwrap_or(IMAGE_PAD_TOKEN)
+}
+
 /// The pad token's id, which every image span carries; the caller refuses
-/// the request when the tokenizer defines none.
+/// the request when the tokenizer defines none. The fixed Qwen pad is the
+/// fallback for formats that name none; Inkling's format states its own and
+/// must be read with [`image_pad`].
 pub fn image_pad_token_id(tokenizer: &FastTokenizer) -> Result<u32, ApiError> {
-    tokenizer.token_to_id(IMAGE_PAD_TOKEN).ok_or_else(|| {
+    image_pad_token_id_for(tokenizer, IMAGE_PAD_TOKEN)
+}
+
+/// [`image_pad_token_id`] for a format's own pad text.
+pub fn image_pad_token_id_for(tokenizer: &FastTokenizer, pad: &str) -> Result<u32, ApiError> {
+    tokenizer.token_to_id(pad).ok_or_else(|| {
         ApiError::new(
             400,
             "the tokenizer does not define the image pad token",
@@ -102,11 +116,11 @@ fn check_image_request_size_limited(
 }
 
 /// Prepared images in template render order: content parts in message
-/// order, images in document order.
+/// order, images in document order, prepared for the Qwen processor.
 ///
 /// `check_deadline` is the caller's `remaining_request_time`: an image can
 /// take a few hundred milliseconds to decode, and an expired request
-/// starts no more of them. It returns `Err` when the request has none
+/// starts none more of them. It returns `Err` when the request has none
 /// left, which stops here.
 pub fn prepare_images(
     cache: &ImageCache,
@@ -116,10 +130,33 @@ pub fn prepare_images(
     check_context: bool,
     check_deadline: &mut dyn FnMut() -> Result<(), ApiError>,
 ) -> Result<RequestImages, ApiError> {
+    prepare_images_with_processor(
+        cache,
+        messages,
+        max_image_pixels,
+        ImageProcessor::Qwen,
+        max_context,
+        check_context,
+        check_deadline,
+    )
+}
+
+/// [`prepare_images`] under the frontend's image processor: Inkling reads
+/// its own 40px-tile geometry and pixels, Qwen its patch grid.
+pub fn prepare_images_with_processor(
+    cache: &ImageCache,
+    messages: &[Value],
+    max_image_pixels: u32,
+    processor: ImageProcessor,
+    max_context: u64,
+    check_context: bool,
+    check_deadline: &mut dyn FnMut() -> Result<(), ApiError>,
+) -> Result<RequestImages, ApiError> {
     prepare_images_limited(
         cache,
         messages,
         max_image_pixels,
+        processor,
         max_context,
         check_context,
         check_deadline,
@@ -132,6 +169,7 @@ fn prepare_images_limited(
     cache: &ImageCache,
     messages: &[Value],
     max_image_pixels: u32,
+    processor: ImageProcessor,
     max_context: u64,
     check_context: bool,
     check_deadline: &mut dyn FnMut() -> Result<(), ApiError>,
@@ -166,7 +204,9 @@ fn prepare_images_limited(
         // A missing or non-string url is refused like a non-data one, as
         // the Python's isinstance check does.
         let payload = decode_data_url(url.unwrap_or("")).map_err(image_error_to_api)?;
-        let image = cache.prepare(&payload, max_image_pixels).map_err(image_error_to_api)?;
+        let image = cache
+            .prepare_with_processor(&payload, max_image_pixels, processor)
+            .map_err(image_error_to_api)?;
         tokens += u64::from(image.tokens());
         pixel_bytes += image.pixels.len();
         check_image_request_size_limited(
@@ -218,8 +258,19 @@ pub fn render_image_tokens(
     render: &dyn Fn(&str) -> Result<String, ChatTemplateError>,
     tokenize: &dyn Fn(&str) -> Result<(Vec<u32>, Vec<(usize, usize)>), TokenizerError>,
 ) -> Result<(Vec<u32>, Vec<usize>, String), ApiError> {
+    render_image_tokens_for_pad(template_source, IMAGE_PAD_TOKEN, render, tokenize)
+}
+
+/// [`render_image_tokens`] for a format's own pad text: Inkling's template
+/// writes `<|content_image|>`, so its marker and spans are that token's.
+pub fn render_image_tokens_for_pad(
+    template_source: &str,
+    pad: &str,
+    render: &dyn Fn(&str) -> Result<String, ChatTemplateError>,
+    tokenize: &dyn Fn(&str) -> Result<(Vec<u32>, Vec<(usize, usize)>), TokenizerError>,
+) -> Result<(Vec<u32>, Vec<usize>, String), ApiError> {
     let marker = render_marker()?;
-    let marked = template_source.replace(IMAGE_PAD_TOKEN, &marker);
+    let marked = template_source.replace(pad, &marker);
     let rendered = render(&marked).map_err(|error| {
         // A template's own refusal reads as the Python's caller answers a
         // TemplateError; the rest keep the plain refusal.
@@ -230,10 +281,11 @@ pub fn render_image_tokens(
         )
     })?;
     // Split on the marker to find each pad's span, walking the parts as
-    // the Python does: every pad after the first sits 36 bytes earlier
-    // than its marker was, the marker being the longer string.
+    // the Python does: every pad after the first sits where its marker was,
+    // less the marker's excess over the pad text, the marker being the
+    // longer string.
     let parts: Vec<&str> = rendered.split(&marker).collect();
-    let pad_span = IMAGE_PAD_TOKEN.len();
+    let pad_span = pad.len();
     let mut starts: Vec<usize> = Vec::with_capacity(parts.len().saturating_sub(1));
     let mut offset = 0usize;
     for part in &parts[..parts.len().saturating_sub(1)] {
@@ -241,7 +293,7 @@ pub fn render_image_tokens(
         starts.push(offset);
         offset += pad_span;
     }
-    let joined = parts.join(IMAGE_PAD_TOKEN);
+    let joined = parts.join(pad);
     let (tokens, offsets) = tokenize(&joined).map_err(|_| {
         ApiError::new(400, "messages could not be rendered", "invalid_request_error")
     })?;
@@ -342,7 +394,7 @@ fn expand_image_pads_limited(
             grid_width: image.grid_width,
             digest_lo: image.digest_lo,
             digest_hi: image.digest_hi,
-            processor: crate::protocol::ImageProcessor::Qwen,
+            processor: image.processor,
         });
         expanded.extend(std::iter::repeat(pad_id).take(image.tokens() as usize));
         pixels.extend_from_slice(&image.pixels);
@@ -369,6 +421,15 @@ mod tests {
         {% else %}{{ part.text }}{% endif %}{% endfor %}{% endif %}\
         {{ '\\n' }}{% endfor %}";
 
+    /// Inkling 2's template writes its own pad token for an image.
+    const INKLING_TEMPLATE: &str = "{% for message in messages %}{{ message.role }}: \
+        {% if message.content is string %}{{ message.content }}\
+        {% else %}{% for part in message.content %}\
+        {% if part.type == 'image_url' %}\
+        {{ '<|content_image|>' }}\
+        {% else %}{{ part.text }}{% endif %}{% endfor %}{% endif %}\
+        {{ '\\n' }}{% endfor %}";
+
     #[test]
     fn image_render_marker_is_128_bit_and_stable_across_requests() {
         let first = render_marker().unwrap().to_owned();
@@ -391,6 +452,8 @@ mod tests {
                 {"id": 51, "content": "<|vision_start|>", "single_word": false,
                  "lstrip": false, "rstrip": false, "normalized": false, "special": true},
                 {"id": 52, "content": "<|vision_end|>", "single_word": false,
+                 "lstrip": false, "rstrip": false, "normalized": false, "special": true},
+                {"id": 53, "content": "<|content_image|>", "single_word": false,
                  "lstrip": false, "rstrip": false, "normalized": false, "special": true},
             ],
             "normalizer": null,
@@ -475,6 +538,7 @@ mod tests {
             pixels: vec![index as u8],
             digest_lo: index,
             digest_hi: 0,
+            processor: ImageProcessor::Qwen,
         }
     }
 
@@ -524,6 +588,66 @@ mod tests {
         let error =
             expand_image_pads(&tokens, &prepared[..1], &positions, pad_id, 1024, true).unwrap_err();
         assert!(error.message.contains("image count"));
+    }
+
+    #[test]
+    fn inkling_pads_use_the_formats_own_token_and_processor() {
+        let (tokenizer, _directory) = pad_tokenizer();
+        let inkling = crate::chat_format::inkling2();
+        let pad = image_pad(&inkling);
+        assert_eq!(pad, "<|content_image|>");
+        // Qwen's named pad equals the fork's fixed fallback.
+        assert_eq!(image_pad(&crate::chat_format::qwen()), IMAGE_PAD_TOKEN);
+        let pad_id = image_pad_token_id_for(&tokenizer, pad).unwrap();
+        // The format's pad is its own token, not the Qwen fallback's.
+        assert_ne!(pad_id, image_pad_token_id(&tokenizer).unwrap());
+        assert_eq!(tokenizer.token_to_id(pad), Some(pad_id));
+        // The format's own pad is the token the template renders.
+        let messages = json!([
+            {"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": "unused"}},
+                {"type": "text", "text": "look"},
+            ]},
+        ]);
+        let messages_ref = &messages;
+        let tokenize = |text: &str| tokenizer.encode_with_offsets(text, false);
+        let render = render_with(messages_ref);
+        let baseline_text = render(INKLING_TEMPLATE).unwrap();
+        let (baseline, _) = tokenize(&baseline_text).unwrap();
+        let (tokens, positions, rendered) =
+            render_image_tokens_for_pad(INKLING_TEMPLATE, pad, &render, &tokenize).unwrap();
+        assert_eq!(tokens, baseline);
+        assert_eq!(rendered, baseline_text);
+        assert_eq!(positions.len(), 1);
+        assert_eq!(tokens[positions[0]], pad_id);
+
+        // The one placeholder widens to the image's four tile tokens, and
+        // the span names Inkling with the prepared tile pixels.
+        let prepared = PreparedImage {
+            grid_height: 2,
+            grid_width: 2,
+            pixels: b"tiles".to_vec(),
+            digest_lo: 7,
+            digest_hi: 8,
+            processor: ImageProcessor::Inkling,
+        };
+        let (expanded, spans, pixels) = expand_image_pads(
+            &tokens,
+            std::slice::from_ref(&prepared),
+            &positions,
+            pad_id,
+            1024,
+            true,
+        )
+        .unwrap();
+        assert_eq!(expanded.len(), tokens.len() + 3);
+        for offset in 0..4 {
+            assert_eq!(expanded[positions[0] + offset], pad_id);
+        }
+        assert_eq!(spans[0].processor, ImageProcessor::Inkling);
+        assert_eq!(spans[0].tokens, 4);
+        assert_eq!(spans[0].pixel_bytes(), 2 * 40 * 2 * 40 * 3 * 4);
+        assert_eq!(pixels, b"tiles");
     }
 
     #[test]
@@ -601,6 +725,7 @@ mod tests {
             &cache,
             &messages,
             crate::images::images::MAX_PIXELS,
+            ImageProcessor::Qwen,
             u64::MAX,
             false,
             &mut no_deadline,
@@ -735,6 +860,7 @@ mod tests {
             pixels: vec![0u8; 2000],
             digest_lo: 0,
             digest_hi: 0,
+            processor: ImageProcessor::Qwen,
         };
         let error = expand_image_pads_limited(
             &[pad_id],
@@ -759,6 +885,7 @@ mod tests {
             pixels: Vec::new(),
             digest_lo: 0,
             digest_hi: 0,
+            processor: ImageProcessor::Qwen,
         };
         // 16x32 patches merge to 8x16 = 128 tokens, at a 128-token context.
         let error = expand_image_pads(&[pad_id], &[image], &[0], pad_id, 128, true).unwrap_err();

@@ -33,7 +33,7 @@ the API, the models Splash loads, its internals and the test suite.
 - Tests assert behaviour, not implementation.
 - Comments give the rule, its reason and one number, and cite nothing outside
   the repository.
-- Five layers, each depending only on those below it. The frontend (`server/`,
+- Five layers, each depending only on those below it. The frontend (`server-rs/`,
   `splash`, `install/`, `macos/`: HTTP APIs, chat templates, tool calls, the
   installer and the app) reaches the engine through the wire protocol alone.
   The engine (`runtime/engine/`: requests, scheduling, memory, cache) uses the

@@ -12,7 +12,7 @@ with Splash's own Python and this checkout or release on PYTHONPATH:
         mmproj="/models/Qwen3.8-27B-GGUF/mmproj-BF16.gguf",
     )
 
-and then `python -m server.server MODEL --model OWNER/REPO --binary ENGINE`,
+and then `splash-server serve --model-dir MODEL --binary ENGINE`,
 ENGINE being the engine of the same checkout or release (build/splash, or
 engine/splash in a release). It checks the files with the rules the
 installer and the engine hold a download to, and it makes no network

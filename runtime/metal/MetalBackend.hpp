@@ -434,12 +434,14 @@ public:
                  std::string_view label,
                  BufferReach reach = BufferReach::Bound);
   // A Shared buffer over whole pages of memory another agent also reads or
-  // writes, such as an IOSurface of the Neural Engine, without a copy. Metal
-  // keeps `owner` until it lets the buffer go; the memory is the owner's, so
-  // releaseMemory refuses it.
+  // writes, such as an IOSurface or a mapped weight-image file, without a
+  // copy. Metal keeps `owner` until it lets the buffer go. IOSurface wrappers
+  // stay nonreleasable; a mapped weight image may detach and reattach its
+  // Metal resource while retaining the mapping.
   [[nodiscard]] MetalBuffer wrapSharedMemory(void *address, uint64_t bytes,
                                              std::shared_ptr<void> owner,
-                                             std::string_view label);
+                                             std::string_view label,
+                                              bool releasable = false);
 
   [[nodiscard]] MetalBuffer view(const MetalBuffer &base, uint64_t offsetBytes,
                                  uint64_t lengthBytes) const;
@@ -447,12 +449,12 @@ public:
   // event queue.
   [[nodiscard]] SharedEvent newSharedEvent();
 
-  // Frees the memory of a buffer from allocateBuffer while no command is in
-  // flight: it leaves the residency set and the accounting. Its views stay
-  // valid handles of no memory: a command that binds one fails, and their
-  // contents are null and GPU addresses 0, until restoreMemory allocates the
-  // buffer's memory again, at another GPU address, its contents undefined
-  // until written.
+  // Frees the memory of an allocated buffer or releasable wrapped buffer
+  // while no command is in flight: it leaves the residency set and accounting.
+  // Its views stay valid handles with no contents or GPU addresses until
+  // restoreMemory allocates the buffer again or reattaches its wrapped memory.
+  // Allocated memory is undefined until written; releasable wrapped memory
+  // retains its bytes.
   void releaseMemory(const MetalBuffer &buffer);
   void restoreMemory(const MetalBuffer &buffer);
 

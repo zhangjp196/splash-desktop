@@ -54,7 +54,8 @@ enum SelfCheck {
             sample.decodeShare = "0.5"
             for section in SettingsSection.allCases {
                 write(
-                    SettingsEditor(settings: .constant(sample), baseline: sample, section: section),
+                    SettingsEditor(settings: .constant(sample), baseline: sample, section: section)
+                        .environmentObject(AppModel.shared),
                     width: 840,
                     height: 620,
                     "settings-\(section.rawValue)"

@@ -15,6 +15,17 @@
 "section.schedule.help" = "Admission, concurrency and draft verification.";
 "field.target" = "Target";
 "field.target.prompt" = "a GGUF file or MLX model folder";
+"weight_cache.title" = "Model weight cache";
+"weight_cache.field" = "Prepared weight images";
+"weight_cache.help" = "Generated on first start under ~/Library/Caches/Splash/weight-images. It uses about one extra copy of the weight images; later starts can reuse it. Clearing it makes the next start prepare it again.";
+"weight_cache.clear" = "Clear cache…";
+"weight_cache.confirm_title" = "Clear the model weight cache?";
+"weight_cache.confirm_message" = "This removes prepared weight images for all models and frees their disk space. The next start will generate the cache again.";
+"weight_cache.cleared" = "The model weight cache was cleared.";
+"weight_cache.failed" = "Could not clear the cache: %@";
+"weight_cache.cancel" = "Cancel";
+"weight_cache.alert_title" = "Model weight cache";
+"weight_cache.ok" = "OK";
 "field.draft" = "Draft folder";
 "field.draft.prompt" = "the matching DFlash2 checkpoint (empty downloads the family's)";
 "field.mmproj" = "Vision projector (GGUF)";

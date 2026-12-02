@@ -207,6 +207,9 @@ pub struct ChatFormat {
     /// placeholder tokens stand for; empty where the family has none.
     pub turn_openings: Vec<&'static str>,
     pub image_pad: Option<&'static str>,
+    /// The image preprocessing contract the native engine expects for this
+    /// family; Qwen's processors are unrelated to its placeholder text.
+    pub image_processor: crate::protocol::ImageProcessor,
     /// The token of TOOL_CALL_OPEN.
     pub call_open_id: u32,
     pub call_syntax: ToolCallSyntax,
@@ -265,8 +268,9 @@ pub fn qwen() -> ChatFormat {
     text_close: None,
     opens_own_message: false,
     visible_tags: Vec::new(),
-    turn_openings: Vec::new(),
-    image_pad: None,
+    turn_openings: vec!["<|im_start|>user", "<|im_start|>assistant"],
+    image_pad: Some("<|image_pad|>"),
+    image_processor: crate::protocol::ImageProcessor::Qwen,
     call_open_id: 248058,
     call_syntax: QWEN_XML,
     calls_end_reasoning: true,
@@ -298,8 +302,9 @@ pub fn flint() -> ChatFormat {
     text_close: None,
     opens_own_message: false,
     visible_tags: Vec::new(),
-    turn_openings: Vec::new(),
+    turn_openings: vec!["<|user|>", "<|assistant|>", "<|observation|>"],
     image_pad: None,
+    image_processor: crate::protocol::ImageProcessor::Qwen,
     call_open_id: 150010,
     call_syntax: GLM_ARGS,
     calls_end_reasoning: false,
@@ -342,6 +347,7 @@ pub fn inkling2() -> ChatFormat {
         ],
         turn_openings: vec!["<|message_user|>", "<|message_model|>", "<|message_tool|>"],
         image_pad: Some("<|content_image|>"),
+        image_processor: crate::protocol::ImageProcessor::Inkling,
         call_open_id: 200001,
         call_syntax: INKLING2_JSON,
         calls_end_reasoning: false,

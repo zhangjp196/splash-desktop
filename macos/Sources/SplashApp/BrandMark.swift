@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The brand mark: the glossy droplet on the app icon's gradient tile. The
-/// same shape as `server/favicon.svg`, so the Dock, the title bar and the chat
+/// same shape as `server-rs/src/assets/favicon.svg`, so the Dock, the title bar and the chat
 /// page wear one mark.
 struct BrandMark: View {
     var size: CGFloat = 24

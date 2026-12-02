@@ -580,7 +580,11 @@ impl AnthropicStreamState {
             thinking_display: thinking_display.to_owned(),
             thinking_codec,
             requested_output_budget,
-            streamer: CallbackStreamer::new(&stop_refs),
+            streamer: CallbackStreamer::with_visible_tags(
+                &stop_refs,
+                Some(pipeline.tokenizer.as_ref()),
+                &pipeline.chat_format.visible_tags,
+            ),
             splitter: ReasoningSplitter::new(
                 prepared.thinking,
                 Some(&pipeline.chat_format),

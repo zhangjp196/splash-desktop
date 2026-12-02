@@ -35,12 +35,20 @@ done
 install -m 755 server-rs/target/release/splash-server "$runtime/engine/splash-server"
 install -m 755 build/splash "$runtime/engine/splash"
 install -m 644 build/splash.metallib "$runtime/engine/splash.metallib"
-if [[ -n ${SPLASH_PDFIUM_PATH:-} ]]; then
-    if [[ ! -f $SPLASH_PDFIUM_PATH ]]; then
-        echo "SPLASH_PDFIUM_PATH is not a file: $SPLASH_PDFIUM_PATH" >&2
+pdfium=${SPLASH_PDFIUM_PATH:-}
+if [[ -z $pdfium ]]; then
+    for candidate in .venv/lib/python*/site-packages/pypdfium2_raw/libpdfium.dylib; do
+        if [[ -f $candidate ]]; then pdfium=$candidate; break; fi
+    done
+fi
+if [[ -n $pdfium ]]; then
+    if [[ ! -f $pdfium ]]; then
+        echo "PDFium is not a file: $pdfium" >&2
         exit 2
     fi
-    install -m 644 "$SPLASH_PDFIUM_PATH" "$runtime/engine/libpdfium.dylib"
+    install -m 644 "$pdfium" "$runtime/engine/libpdfium.dylib"
+else
+    echo "Warning: PDFium not found; PDF input will be unavailable" >&2
 fi
 if [[ -f build/host-step.metallib ]]; then
     install -m 644 build/host-step.metallib "$runtime/engine/host-step.metallib"

@@ -16,9 +16,8 @@ from dev.tests.installer_fixtures import (
     mlx_target,
     write_gguf,
 )
-from dev.tests.server_fixtures import keep_stop_signals, server_arguments
+from dev.tests.process_fixtures import keep_stop_signals
 from install import hub, launcher
-from server import server as api
 
 
 class LocalServeTests(unittest.TestCase):
@@ -31,7 +30,7 @@ class LocalServeTests(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ))
         os.environ.pop("SPLASH_PORT", None)
         os.environ["HF_HUB_CACHE"] = str(self.root / "cache")
-        keep_stop_signals(self)
+        keep_stop_signals(self, launcher.STOP_SIGNALS)
         self.enterContext(mock.patch.object(launcher, "RUNTIME_DIR", self.root / "run"))
         self.enterContext(
             mock.patch.object(launcher.paths, "MODELS", self.root / "models")
@@ -80,20 +79,16 @@ class LocalServeTests(unittest.TestCase):
             ("prepare", str(target.resolve()), str(draft.resolve())),
         )
         execute.assert_called_once()
-        binary, served, environment = execute.call_args.args
-        self.assertEqual(binary, str(launcher.paths.PYTHON))
-        with mock.patch.dict(os.environ, environment):
-            arguments = api.parse_args(server_arguments(served))
-        # The API model ID comes from the target's own name.
-        self.assertEqual(arguments.model, "my-model")
-        self.assertEqual(arguments.max_context, 8192)
-        # The server serves the selection link the prepare published, under the
-        # models root.
-        self.assertTrue(
-            str(server_arguments(served)[0]).startswith(
-                str(self.root / "models" / ".selections")
-            )
+        binary, command, _environment = execute.call_args.args
+        self.assertEqual(binary, str(launcher.paths.SERVER))
+        self.assertEqual(command[:2], [str(launcher.paths.SERVER), "serve"])
+        self.assertEqual(
+            command[command.index("--binary") + 1], str(launcher.paths.BINARY)
         )
+        self.assertEqual(command[command.index("--max-context") + 1], "8192")
+        model_dir = Path(command[command.index("--model-dir") + 1])
+        # The Rust server serves the selection link the prepare published.
+        self.assertTrue(model_dir.is_relative_to(self.root / "models" / ".selections"))
 
     def test_local_gguf_filename_symlink_and_projector_are_preserved(self):
         blob = self.gguf().rename(self.root / "blob-digest")

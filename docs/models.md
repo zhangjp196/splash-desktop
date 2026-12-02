@@ -482,7 +482,7 @@ so the same target with another projector installs apart. The processor
 configuration (MLX `preprocessor_config.json`, or the
 `image_processor` object of `processor_config.json`, where newer Transformers
 releases save it; the GGUF's `clip.vision` metadata) must describe the one
-preprocessing Splash implements (`server/images.py`); it is checked before any
+preprocessing Splash implements (`server-rs/src/images/`); it is checked before any
 weight download and not installed. The target's configuration, not its
 family, decides: an MLX config with no `vision_config`, or a GGUF repository
 naming no projector, serves text only without `--language-only`.
@@ -582,39 +582,18 @@ Responses and Messages history replay an assistant turn as one message whose
 text precedes its calls, the order the chat template renders, even where the
 response wrote text after a call.
 
-`server/chat_templates.py` probes each of the tokenizer's templates, including
-each named variant such as `tool_use`, once at startup, right after the
-tokenizer is validated and before the native runtime starts, so a tokenizer
-without a template Splash can serve stops startup before any weights load. The
-probe renders a canary conversation whose later system message carries a
-marker. Startup logs the outcome (`Chat template · ...`), and `/status` reports
-it as `chat_template.later_system`:
-
-- `native`: the marker renders in place; the template is used unchanged.
-- `patched`: the template rejects the message (the official Qwen templates
-  raise) or drops it (Unsloth's Qwen3.6 GGUF template skips it). Jinja's own
-  parser finds the construct responsible: the `raise_exception` in the message
-  loop's system branch, or the loop condition that excludes system messages.
-  The patch renders the message there with the block the template gives a
-  leading system message, and is kept only if ordinary conversations (with and
-  without tools, every reasoning effort from `none` to `max`, preserved
-  thinking, tool calls and results, images), each rendered as requests render
-  it, are byte-identical and the canary renders in place.
-- `unsupported`: the template renders the message out of place, has no single
-  such construct, renders something before its system block (such as a BOS
-  token), or its patch failed a probe. A request with a later system message
-  fails with a 400 instead of losing it.
-
-Every request, including image placeholder, token-count and judgment
-(`/v1/judgments`, `/v1/systemone`) rendering, uses the template chosen at
-startup; tokenizer files and the tokenizer object are unchanged. The probe's
-upstream fixtures are in `dev/tests/fixtures/chat_templates/`.
+The Rust server loads chat templates from the tokenizer directory and renders
+them using `server-rs/src/templates/`. The upstream templates retained under
+`dev/tests/fixtures/chat_templates/` document representative model templates.
+Template behavior and supported message forms are covered by the Rust server's
+tests; the former Python startup probe and structural patch are not the Rust
+service's contract.
 
 ## Chat formats
 
 Each family's model frames its reasoning and lays out its tool calls in a
-format of its own, a value of `server/chat_format.py` that `families.FAMILIES`
-names for the family. The server reads and constrains a model's output in the
+format of its own, defined in `server-rs/src/chat_format.rs` and selected
+for the model's family. The server reads and constrains a model's output in the
 format of the family its installation found, which the assembly records:
 
 - Qwen's (`QWEN`): the generation prompt opens a think block where the request
@@ -695,9 +674,11 @@ model = prepare_local_model(
 )
 ```
 
+For a source checkout, set `MODEL` to the returned assembly path and run:
+
 ```sh
-PYTHONPATH="$ROOT" "$ROOT/python/bin/python3" -P -m server.server "$MODEL" \
-    --model unsloth/Qwen3.8-27B-GGUF --binary "$ROOT/engine/splash" --port 8000
+"$ROOT/server-rs/target/release/splash-server" serve --model-dir "$MODEL" \
+    --model unsloth/Qwen3.8-27B-GGUF --binary "$ROOT/build/splash" --port 8000
 ```
 
 `--model` is the ID the API reports, in `OWNER/REPO` form, and `--binary` the

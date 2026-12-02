@@ -132,3 +132,23 @@ fn a_multibyte_character_split_across_tokens_is_held() {
     assert_eq!(text_of(&streamed), text);
     assert!(!text_of(&streamed).contains('\u{fffd}'));
 }
+
+#[test]
+fn visible_special_tags_are_restored_between_skipped_decode_runs() {
+    let Some((tokenizer, _)) = qwen_tokenizer() else {
+        eprintln!("no local Qwen tokenizer; skipped");
+        return;
+    };
+    let tag = "<|im_start|>";
+    let tag_id = tokenizer.token_to_id(tag).expect("tag is in the vocabulary");
+    let expected = format!("before{tag}after");
+    let tokens = tokenizer.encode(&expected, false).expect("encodes");
+    assert!(tokens.contains(&tag_id));
+    let mut streamer = CallbackStreamer::with_visible_tags(&[], Some(&tokenizer), &[tag]);
+    let mut streamed = Vec::new();
+    for chunk in tokens.chunks(1) {
+        streamed.extend(streamer.put_tokens(&tokenizer, chunk));
+    }
+    streamed.extend(streamer.end(&tokenizer));
+    assert_eq!(text_of(&streamed), expected);
+}

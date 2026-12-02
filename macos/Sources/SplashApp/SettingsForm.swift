@@ -35,7 +35,10 @@ enum SettingsSection: String, CaseIterable, Identifiable, RailSection {
 struct SettingsEditor: View {
     @Binding var settings: ServerSettings
     let baseline: ServerSettings
+    @EnvironmentObject private var appModel: AppModel
     @State private var section: SettingsSection
+    @State private var confirmingWeightCacheClear = false
+    @State private var weightCacheAlert: String?
 
     init(settings: Binding<ServerSettings>, baseline: ServerSettings, section: SettingsSection = .model) {
         self._settings = settings
@@ -65,6 +68,34 @@ struct SettingsEditor: View {
                 .padding(.vertical, 20)
                 .frame(maxWidth: .infinity, minHeight: 540, alignment: .topLeading)
             }
+        }
+        .confirmationDialog(
+            L10n.string("weight_cache.confirm_title"),
+            isPresented: $confirmingWeightCacheClear,
+            titleVisibility: .visible
+        ) {
+            Button(L10n.string("weight_cache.clear"), role: .destructive) {
+                do {
+                    try ModelWeightCache.clear()
+                    weightCacheAlert = L10n.string("weight_cache.cleared")
+                } catch {
+                    weightCacheAlert = L10n.format("weight_cache.failed", error.localizedDescription)
+                }
+            }
+            Button(L10n.string("weight_cache.cancel"), role: .cancel) {}
+        } message: {
+            Text(L10n.string("weight_cache.confirm_message"))
+        }
+        .alert(
+            L10n.string("weight_cache.alert_title"),
+            isPresented: Binding(
+                get: { weightCacheAlert != nil },
+                set: { if !$0 { weightCacheAlert = nil } }
+            )
+        ) {
+            Button(L10n.string("weight_cache.ok"), role: .cancel) {}
+        } message: {
+            Text(weightCacheAlert ?? "")
         }
     }
 
@@ -184,6 +215,13 @@ struct SettingsEditor: View {
     // MARK: Model
 
     @ViewBuilder private var modelPage: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            modelFilesCard
+            weightCacheCard
+        }
+    }
+
+    @ViewBuilder private var modelFilesCard: some View {
         EditorCard(
             title: L10n.string("config.group.files"),
             systemImage: "folder",
@@ -243,6 +281,26 @@ struct SettingsEditor: View {
                         .toggleStyle(.switch)
                         .tint(SplashPalette.cyan)
                 }
+            }
+        }
+    }
+
+    private var weightCacheCard: some View {
+        EditorCard(
+            title: L10n.string("weight_cache.title"),
+            systemImage: "externaldrive",
+            tint: SplashPalette.cyan
+        ) {
+            SettingRow(
+                title: L10n.string("weight_cache.field"),
+                help: L10n.string("weight_cache.help"),
+                controlWidth: 300
+            ) {
+                Button(L10n.string("weight_cache.clear")) {
+                    confirmingWeightCacheClear = true
+                }
+                .buttonStyle(.bordered)
+                .disabled(appModel.isBusy || appModel.isRunning)
             }
         }
     }

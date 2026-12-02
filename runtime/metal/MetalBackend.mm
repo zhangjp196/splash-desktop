@@ -329,9 +329,12 @@ struct MetalAllocation {
     BufferStorage storage = BufferStorage::Shared;
     __strong NSString *label = nil;
     BufferReach reach = BufferReach::Bound;
-    // The owner of wrapped memory (MetalBackend::wrapSharedMemory), which is
-    // never released: our views keep it as well as Metal's deallocator.
+    // The owner of wrapped memory (MetalBackend::wrapSharedMemory), kept
+    // across releases so a releasable mapping can be attached again. Metal's
+    // deallocator also holds it while a resource is alive.
     std::shared_ptr<void> owner;
+    void *wrappedAddress = nullptr;
+    bool releasable = false;
     // The residency set the buffer belongs to, held weakly as allocations
     // may outlive the backend. The set retains the buffer, and with it its
     // memory, so the last view takes it out.
@@ -1907,7 +1910,8 @@ MetalBuffer MetalBackend::allocateBuffer(uint64_t bytes,
 
 MetalBuffer MetalBackend::wrapSharedMemory(void *address, uint64_t bytes,
                                            std::shared_ptr<void> owner,
-                                           std::string_view label) {
+                                           std::string_view label,
+                                           bool releasable) {
     checkOperation();
     const uint64_t page = static_cast<uint64_t>(getpagesize());
     if (!address || !bytes || !owner ||
@@ -1922,6 +1926,8 @@ MetalBuffer MetalBackend::wrapSharedMemory(void *address, uint64_t bytes,
     allocation->accounting = impl_->accounting;
     allocation->length = bytes;
     allocation->owner = owner;
+    allocation->wrappedAddress = address;
+    allocation->releasable = releasable;
     if (!label.empty()) allocation->label = checkedNSString(label, "buffer label");
     allocation->residency = impl_->residency;
     // Metal may keep the buffer past our last view, so its deallocator holds
@@ -1944,7 +1950,7 @@ MetalBuffer MetalBackend::wrapSharedMemory(void *address, uint64_t bytes,
 
 void MetalBackend::releaseMemory(const MetalBuffer &buffer) {
     MetalAllocation &allocation = impl_->baseAllocation(buffer);
-    if (allocation.owner)
+    if (allocation.owner && !allocation.releasable)
         throw MetalBackendError("wrapped memory is its owner's to release");
     if (!allocation.buffer)
         throw MetalBackendError("Metal buffer memory is already released");
@@ -1960,8 +1966,21 @@ void MetalBackend::restoreMemory(const MetalBuffer &buffer) {
     MetalAllocation &allocation = impl_->baseAllocation(buffer);
     if (allocation.buffer)
         throw MetalBackendError("Metal buffer memory is not released");
-    allocation.attach(impl_->newBuffer(allocation.length, allocation.storage,
-                                       allocation.label));
+    if (allocation.owner && allocation.releasable) {
+        const std::shared_ptr<void> owner = allocation.owner;
+        id<MTLBuffer> restored = [impl_->device
+            newBufferWithBytesNoCopy:allocation.wrappedAddress
+                              length:allocation.length
+                             options:MTLResourceStorageModeShared
+                         deallocator:^(void *, NSUInteger) { (void)owner; }];
+        if (!restored)
+            throw MetalAllocationError("zero-copy Metal buffer restoration failed");
+        if (allocation.label) restored.label = allocation.label;
+        allocation.attach(restored);
+    } else {
+        allocation.attach(impl_->newBuffer(allocation.length, allocation.storage,
+                                            allocation.label));
+    }
     impl_->sampleDeviceMemory();
 }
 

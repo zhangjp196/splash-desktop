@@ -17,9 +17,8 @@ log. The standard library alone: the launcher runs before .venv exists."""
 import contextlib
 import json
 import os
+import sys
 from pathlib import Path
-
-from .diagnostics import print_status
 
 # The kinds of a failed start, which the app words.
 CONFIGURATION = "configuration"
@@ -89,7 +88,7 @@ def _write_best_effort(path, record):
     try:
         _write(path, record)
     except NotRecorded as error:
-        print_status(f"Warning · {error}", error=True)
+        print(f"Warning · {error}", file=sys.stderr)
 
 
 def failure(kind: str, message: str) -> dict:

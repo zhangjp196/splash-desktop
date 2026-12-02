@@ -3,6 +3,8 @@
 //! engine sends it, the text a stop sequence may still change is held
 //! back, and what is decided goes through one callback.
 
+use std::collections::HashMap;
+
 use crate::output::stop::StopSearch;
 
 /// The streamer's decisions, delivered as they are made.
@@ -37,11 +39,35 @@ pub struct CallbackStreamer {
     prefix_index: usize,
     pending_text: String,
     stop_sequence: Option<String>,
+    /// Format tags that decoding would skip: their token ids and visible text.
+    visible_tags: HashMap<u32, String>,
+    /// The tokens and text since the last visible tag, to finish a run before
+    /// reinserting the tag just as the Python DecodeStream does.
+    run_ids: Vec<u32>,
+    run_text: String,
 }
 
 impl CallbackStreamer {
     /// The streamer of an output whose stop sequences are `stops`.
     pub fn new(stops: &[&str]) -> CallbackStreamer {
+        Self::with_visible_tags(stops, None, &[])
+    }
+
+    /// The streamer's decisions, with the chat format's visible special
+    /// tokens restored to their text between runs of ordinary decoded text.
+    pub fn with_visible_tags(
+        stops: &[&str],
+        tokenizer: Option<&crate::tokenization::FastTokenizer>,
+        visible_tags: &[&str],
+    ) -> CallbackStreamer {
+        let visible_tags = tokenizer
+            .into_iter()
+            .flat_map(|tokenizer| {
+                visible_tags.iter().filter_map(move |tag| {
+                    tokenizer.token_to_id(tag).map(|id| (id, (*tag).to_string()))
+                })
+            })
+            .collect();
         CallbackStreamer {
             stops: if stops.is_empty() {
                 None
@@ -55,6 +81,9 @@ impl CallbackStreamer {
             prefix_index: 0,
             pending_text: String::new(),
             stop_sequence: None,
+            visible_tags,
+            run_ids: Vec::new(),
+            run_text: String::new(),
         }
     }
 
@@ -77,7 +106,18 @@ impl CallbackStreamer {
                 break;
             }
             self.token_ids.push(*token_id);
+            if let Some(tag) = self.visible_tags.get(token_id).cloned() {
+                self.finish_visible_run(tokenizer, &mut output);
+                output.extend(self.emit(&tag));
+                continue;
+            }
+            if !self.visible_tags.is_empty() {
+                self.run_ids.push(*token_id);
+            }
             if let Some(text) = self.step(tokenizer, *token_id) {
+                if !self.visible_tags.is_empty() {
+                    self.run_text.push_str(&text);
+                }
                 output.extend(self.emit(&text));
             }
         }
@@ -119,6 +159,31 @@ impl CallbackStreamer {
         self.prefix = tokenizer.decode(&self.ids, true).ok()?;
         self.prefix_index = new_prefix_index;
         Some(new_text)
+    }
+
+    /// Finish the current decoded run before inserting a visible special
+    /// token. Decoding skips that token, so each run uses a fresh decoder.
+    fn finish_visible_run(
+        &mut self,
+        tokenizer: &crate::tokenization::FastTokenizer,
+        output: &mut Vec<Streamed>,
+    ) {
+        if self.run_ids.is_empty() {
+            return;
+        }
+        let decoded = tokenizer.decode(&self.run_ids, true).unwrap_or_default();
+        if !decoded.starts_with(&self.run_text) {
+            panic!("incremental tokenizer output diverged");
+        }
+        let rest = decoded[self.run_text.len()..].to_string();
+        self.run_ids.clear();
+        self.run_text.clear();
+        self.ids.clear();
+        self.prefix.clear();
+        self.prefix_index = 0;
+        if !rest.is_empty() {
+            output.extend(self.emit(&rest));
+        }
     }
 
     /// The text as it arrives, held back where a stop may still change
@@ -190,10 +255,8 @@ impl CallbackStreamer {
         if self.stop_sequence.is_some() {
             return output;
         }
-        let decoded = tokenizer
-            .decode(&self.token_ids, true)
-            .unwrap_or_default();
-        let handled: String = self.emitted.concat();
+        let decoded = self.decode_output(tokenizer);
+        let handled = format!("{}{}", self.emitted.concat(), self.pending_text);
         if !decoded.starts_with(&handled) {
             panic!("incremental tokenizer output diverged");
         }
@@ -214,6 +277,27 @@ impl CallbackStreamer {
             output.push(Streamed::Text(pending));
         }
         output
+    }
+
+    /// Decode all output, restoring visible tags between runs of ordinary
+    /// text whose special tokens are skipped by the tokenizer.
+    fn decode_output(&self, tokenizer: &crate::tokenization::FastTokenizer) -> String {
+        if self.visible_tags.is_empty() {
+            return tokenizer.decode(&self.token_ids, true).unwrap_or_default();
+        }
+        let mut text = String::new();
+        let mut run = Vec::new();
+        for token_id in &self.token_ids {
+            if let Some(tag) = self.visible_tags.get(token_id) {
+                text.push_str(&tokenizer.decode(&run, true).unwrap_or_default());
+                text.push_str(tag);
+                run.clear();
+            } else {
+                run.push(*token_id);
+            }
+        }
+        text.push_str(&tokenizer.decode(&run, true).unwrap_or_default());
+        text
     }
 
     /// The stop sequence the output ended at, if one did.

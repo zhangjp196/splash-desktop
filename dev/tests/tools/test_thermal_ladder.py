@@ -13,10 +13,9 @@ stay in step.
 
 import re
 import unittest
+from pathlib import Path
 
-from dev.tools import package_dmg
-
-ROOT = package_dmg.ROOT
+ROOT = Path(__file__).resolve().parents[3]
 SWIFT = ROOT / "macos/Sources/SplashApp/ThermalPane.swift"
 MODEL = ROOT / "macos/Sources/SplashApp/AppModel.swift"
 

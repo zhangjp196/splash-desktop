@@ -2,7 +2,9 @@
 //! Python tests that drive `StopSearch`, `hold_partial` and
 //! `ReasoningSplitter` (`dev/tests/server/test_output.py`'s cases).
 
-use splash_server::chat_format::{flint, qwen, THINK_END, THINK_START, TOOL_CALL_OPEN};
+use splash_server::chat_format::{
+    flint, inkling2, qwen, THINK_END, THINK_START, TOOL_CALL_OPEN,
+};
 use splash_server::output::{hold_partial, ReasoningPart, ReasoningSplitter, StopSearch};
 
 #[test]
@@ -139,4 +141,129 @@ fn the_pending_text_ends_as_the_reasoning() {
     assert_eq!(parts, vec![ReasoningPart::Reasoning("thinking ".into())]);
     let parts = splitter.finish();
     assert_eq!(parts, vec![ReasoningPart::Reasoning("</thi".into())]);
+}
+
+// Inkling 2's output is blocks its model opens itself: the reasoning in
+// <|content_thinking|> blocks, which may come again after text, the answer
+// in <|content_text|> blocks, each closed by <|end_message|>. Ported from
+// `InklingReadingTests`.
+const MODEL: &str = "<|message_model|>";
+const THINKING: &str = "<|content_thinking|>";
+const TEXT: &str = "<|content_text|>";
+const END: &str = "<|end_message|>";
+
+/// A block of Inkling 2's output: the model's message of `kind`.
+fn block(kind: &str, text: &str) -> String {
+    format!("{MODEL}{kind}{text}{END}")
+}
+
+/// The reasoning and the answer the Inkling splitter reads from `text` in
+/// pieces of `size` characters, and whether it ends in its reasoning.
+fn split_inkling(
+    text: &str,
+    size: usize,
+    thinking: bool,
+    tool_calls: bool,
+) -> (String, String, bool) {
+    let format = inkling2();
+    let mut splitter = ReasoningSplitter::new(thinking, Some(&format), tool_calls);
+    let characters: Vec<char> = text.chars().collect();
+    let mut parts = Vec::new();
+    for start in (0..characters.len()).step_by(size) {
+        let end = (start + size).min(characters.len());
+        let piece: String = characters[start..end].iter().collect();
+        parts.extend(splitter.put(&piece));
+    }
+    parts.extend(splitter.finish());
+    let mut reasoning = String::new();
+    let mut content = String::new();
+    for part in parts {
+        match part {
+            ReasoningPart::Reasoning(text) => reasoning.push_str(&text),
+            ReasoningPart::Content(text) => content.push_str(&text),
+        }
+    }
+    (reasoning, content, splitter.in_reasoning())
+}
+
+#[test]
+fn inkling_reasoning_and_text_are_read_from_their_blocks() {
+    let cases = [
+        (
+            format!("{}{}", block(THINKING, "Plan."), block(TEXT, "Answer")),
+            ("Plan.", "Answer"),
+        ),
+        (block(TEXT, "Just <b>this</b>."), ("", "Just <b>this</b>.")),
+        (
+            format!(
+                "{}{}{}{}",
+                block(THINKING, "a"),
+                block(TEXT, "b"),
+                block(THINKING, "c"),
+                block(TEXT, "d")
+            ),
+            ("ac", "bd"),
+        ),
+        (
+            block("<|content_tool_error|>", "No such file."),
+            ("", "No such file."),
+        ),
+        (String::new(), ("", "")),
+    ];
+    for (text, (expected_reasoning, expected_content)) in cases {
+        for size in 1..=text.chars().count() + 1 {
+            let (reasoning, content, _) = split_inkling(&text, size, false, false);
+            assert_eq!(
+                (reasoning.as_str(), content.as_str()),
+                (expected_reasoning, expected_content),
+                "size {size} in {text:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn inkling_reasoning_after_text_is_its_own_part_in_order() {
+    let format = inkling2();
+    let mut splitter = ReasoningSplitter::new(false, Some(&format), false);
+    let text = format!(
+        "{}{}{}",
+        block(TEXT, "b"),
+        block(THINKING, "c"),
+        block(TEXT, "d")
+    );
+    let mut parts = splitter.put(&text);
+    parts.extend(splitter.finish());
+    assert_eq!(
+        parts,
+        vec![
+            ReasoningPart::Content("b".into()),
+            ReasoningPart::Reasoning("c".into()),
+            ReasoningPart::Content("d".into()),
+        ]
+    );
+}
+
+#[test]
+fn inkling_output_cut_inside_the_reasoning_ends_in_it() {
+    let text = format!("{MODEL}{THINKING}Still");
+    let (reasoning, content, in_reasoning) = split_inkling(&text, 3, false, false);
+    assert_eq!(reasoning, "Still");
+    assert_eq!(content, "");
+    assert!(in_reasoning);
+}
+
+#[test]
+fn inkling_a_call_stays_whole_in_the_answer() {
+    let call = format!(
+        "{MODEL}weather<|content_invoke_tool_json|>{{\"name\":\"weather\",\"args\":{{\"city\":\"Paris\"}}}}{END}"
+    );
+    let text = format!("{}{}", block(TEXT, "Let me look."), call);
+    for size in 1..=text.chars().count() + 1 {
+        let (reasoning, content, _) = split_inkling(&text, size, false, true);
+        assert_eq!(reasoning, "", "size {size}");
+        // The text's frames are dropped, and the call stays as it is
+        // written, its opening through its close.
+        assert_eq!(content, format!("Let me look.{call}"), "size {size}");
+    }
 }

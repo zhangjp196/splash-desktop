@@ -1,7 +1,7 @@
-These unmodified upstream templates exercise the startup probe and the structural
-patch for system messages after the first message (`server/chat_templates.py`,
-tested by `dev/tests/server/test_chat_templates.py`). They are test fixtures,
-not templates distributed with the runtime.
+These unmodified upstream templates are retained as chat-template fixtures.
+The Rust server loads and renders templates in `server-rs/src/templates/`,
+with tests in `server-rs/tests/chat_template.rs` and
+`server-rs/tests/chat_format.rs`. They are not distributed with the runtime.
 
 - `qwen36.jinja`: [mlx-community/Qwen3.6-35B-A3B-4bit](https://huggingface.co/mlx-community/Qwen3.6-35B-A3B-4bit/blob/38740b847e4cb78f352aba30aa41c76e08e6eb46/chat_template.jinja),
   revision `38740b847e4cb78f352aba30aa41c76e08e6eb46`.
@@ -17,5 +17,4 @@ not templates distributed with the runtime.
   revision `2a247be0c0aec895ccb0ac7ca92229ec6df37288`, which the
   `tokenizer.chat_template` of `flint-UD-Q4_K_XL.gguf` in `unsloth/flint-GGUF`
   (revision `20468edfc38ab43d6914cc88b08cbecb05d0fc62`) holds byte for byte.
-  The chat format tests (`dev/tests/server/test_chat_formats.py`) render it
-  too.
+  It is retained alongside the other upstream fixtures.

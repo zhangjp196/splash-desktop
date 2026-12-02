@@ -1,11 +1,13 @@
 # Porting `server/` to Rust
 
-The plan, the order, and the state. The Python server stays the oracle:
-every module's port is wrong until the Python tests' behavior is
-reproduced, and the whole server is not replaced until the port serves
-what the Python one serves.
+This records the port from the former Python server. The Python server and
+its server-specific tests have been removed; `server-rs/` is the service
+implementation. References to Python modules and tests below describe the
+historical port, not files or a compatibility suite available in this checkout.
+The milestone notes and module table are snapshots, not a current feature
+inventory; consult the Rust sources and tests for current behavior.
 
-## What the Python server gained while Rust was out
+## Historical catch-up list
 
 The Rust tree was removed from `main` on 2026-11-20 and restored on
 2026-12-02. Between those commits the Python server gained behavior this
@@ -13,9 +15,8 @@ port has to catch up on:
 
 - **Inkling 2.** The family, its tools' JSON call syntax, its loop tokens
   and its vision processor (`server/chat_format.py`, `chat_templates.py`,
-  `frontend.py`, `constraints.py`). `src/chat_format.rs` still knows only
-  Qwen and Flint, so an Inkling model needs its format ported before the
-  Rust server serves it faithfully.
+  `frontend.py`, `constraints.py`). The Rust chat format implementation now
+  includes Inkling in `src/chat_format.rs`.
 - **Wide tool schemas.** A strict tool too wide for the constraint parser
   is generated with free arguments while the rest of the request keeps its
   constraints (`server/constraints.py`, `frontend.py`).
@@ -158,10 +159,8 @@ The remaining serving gaps include unported installer behavior. The
 desktop DMG has an ad hoc signature and is not notarized; this Rust release
 does not yet replace every feature of the Python server.
 
-The Rust server suite now has a standalone `make check-rust-server` target
-and its own CI job; `make test` runs it alongside the existing tests. The
-Python compatibility suite stays enabled as the oracle and still covers the
-installer and developer tools that have not been ported.
+The Rust server suite has a standalone `make check-rust-server` target.
+Python tests remain for the installer and developer tools.
 
 The Rust CLI now wires `--no-webui`, served-model aliases and announcement,
 default reasoning effort, loop guard, thinking-end text, expert-memory growth,
@@ -214,7 +213,7 @@ sides.
 - The chat templates' semantics: transformers' rendering environment
   (trim_blocks, lstrip_blocks, the `{% generation %}` scope, `tojson`,
   `raise_exception`, `strftime_now`), which `server/fast_tokenizer.py`
-  pins and the tests oracle against transformers.
+  formerly pinned and checked against transformers.
 - The tests: each ported module carries the Python tests' cases, and the
   golden files (`protocol_golden.txt`, the weight goldens, the status
   golden) stay the shared truth.
@@ -234,6 +233,5 @@ sides.
   repository root, so the crate tests the checkout it lives in.
 - No dependencies in the protocol core: the wire code is std-only, so the
   byte-exactness has nothing to hide behind.
-- A module's port is complete when its Python test file's cases pass in
-  Rust; the Python tests stay green meanwhile (both servers run from the
-  same tree until the switch).
+- Rust tests and retained golden files cover the service behavior; the former
+  Python server tests are no longer present.

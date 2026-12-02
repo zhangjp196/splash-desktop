@@ -23,6 +23,76 @@ extern "C" fn stop(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
 }
 
+/// Refuse a visible-tag chat format whose tags are not single native tokens:
+/// output decoding restores these tags by id after skipping special tokens.
+fn validate_visible_chat_format(
+    tokenizer: &FastTokenizer,
+    tokenizer_directory: &Path,
+    format: &splash_server::chat_format::ChatFormat,
+) -> Result<(), String> {
+    if format.visible_tags.is_empty() {
+        return Ok(());
+    }
+    let token_id = |tag: &str| -> Result<u32, String> {
+        let id = tokenizer
+            .token_to_id(tag)
+            .ok_or_else(|| format!("tokenizer does not define visible chat tag {tag:?}"))?;
+        let encoded = tokenizer
+            .encode(tag, false)
+            .map_err(|error| format!("tokenizer cannot encode {tag:?}: {error}"))?;
+        if encoded != [id] {
+            return Err(format!("visible chat tag {tag:?} is not one token"));
+        }
+        Ok(id)
+    };
+    for tag in &format.visible_tags {
+        token_id(tag)?;
+    }
+    for (text, expected) in &format.stop_tokens {
+        let actual = token_id(text)?;
+        if actual != *expected {
+            return Err(format!("stop token {text:?} has id {actual}, expected {expected}"));
+        }
+    }
+    let eos = tokenizer
+        .eos_token_id(tokenizer_directory)
+        .ok_or_else(|| "tokenizer does not define its EOS token".to_string())?;
+    if !format.stop_ids().contains(&eos) {
+        return Err(format!("tokenizer EOS token {eos} is not a chat stop token"));
+    }
+    let opening = tokenizer
+        .encode(format.think_open, false)
+        .map_err(|error| format!("tokenizer cannot encode the reasoning opening: {error}"))?;
+    if opening != format.think_start_ids {
+        return Err("reasoning opening ids do not match the native tokenizer".into());
+    }
+    if token_id(format.think_close)? != format.think_end_id {
+        return Err("reasoning closing id does not match the native tokenizer".into());
+    }
+    if token_id(format.call_syntax.call_tag)? != format.call_open_id {
+        return Err("tool call opening id does not match the native tokenizer".into());
+    }
+    token_id(format.call_syntax.call_close)?;
+    token_id(format.call_syntax.name_close)?;
+    for frame in format.text_frames.iter().chain(format.text_close.iter()) {
+        let mut offset = 0;
+        while offset < frame.len() {
+            let Some(tag) = format
+                .visible_tags
+                .iter()
+                .find(|tag| frame[offset..].starts_with(**tag))
+            else {
+                return Err(format!("text frame contains a non-visible tag: {frame:?}"));
+            };
+            offset += tag.len();
+        }
+    }
+    if let Some(pad) = format.image_pad {
+        token_id(pad)?;
+    }
+    Ok(())
+}
+
 fn main() {
     let result = run();
     if STOP.load(Ordering::Relaxed) {
@@ -30,6 +100,17 @@ fn main() {
     }
     splash_server::diagnostics::close_console();
     if let Err(error) = result {
+        let args: Vec<_> = std::env::args_os().collect();
+        if args.get(1).is_some_and(|arg| arg == "serve") {
+            if let Some(path) = args.windows(2).find(|pair| pair[0] == "--serve-record").map(|pair| PathBuf::from(&pair[1])) {
+                let record = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+                if record.as_ref().is_some_and(|value| value["pid"].as_u64() == Some(u64::from(std::process::id())) && matches!(value["phase"].as_str(), Some("starting" | "loading"))) {
+                    splash_server::serve_record::ServeRecord::new(Some(path)).failed(
+                        splash_server::serve_record::FailureKind::Internal, "server failed during startup",
+                    );
+                }
+            }
+        }
         eprintln!("splash-server: {error}");
         std::process::exit(1);
     }
@@ -102,6 +183,21 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         Some("serve") => {}
         Some(other) => return Err(format!("unknown command: {other}").into()),
+    }
+
+    // The Python launcher blocks stop signals across exec. Install handlers
+    // before unblocking them so a pending stop cannot terminate during startup.
+    unsafe {
+        libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
+        let mut signals = std::mem::zeroed();
+        libc::sigemptyset(&mut signals);
+        libc::sigaddset(&mut signals, libc::SIGINT);
+        libc::sigaddset(&mut signals, libc::SIGTERM);
+        let error = libc::pthread_sigmask(libc::SIG_UNBLOCK, &signals, std::ptr::null_mut());
+        if error != 0 {
+            return Err(std::io::Error::from_raw_os_error(error).into());
+        }
     }
 
     let mut model = None;
@@ -388,6 +484,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     if disable_ane {
         engine_args.extend(["--ane".into(), "off".into()]);
     }
+    if recalibrate_ane {
+        engine_args.extend(["--ane-calibration".into(), "again".into()]);
+    }
     if max_cache_disk_writes > 0 {
         engine_args.extend([
             "--max-cache-disk-writes".into(),
@@ -565,6 +664,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     splash_server::diagnostics::print_status(&format!("Loading · {model}"));
     let tokenizer_directory = path.join("tokenizer");
     let tokenizer = Arc::new(FastTokenizer::from_file(&tokenizer_directory)?);
+    validate_visible_chat_format(&tokenizer, &tokenizer_directory, &format)
+        .map_err(std::io::Error::other)?;
     let templates = load_chat_templates(&tokenizer_directory)?;
     let make_prompt_tokenizer = || {
         PromptTokenizer::from_directory(
@@ -617,10 +718,6 @@ fn run() -> Result<(), Box<dyn Error>> {
         command
     };
 
-    unsafe {
-        libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
-    }
     const MAX_ENGINE_RESTARTS: u32 = 3;
     let mut restart_count = 0;
     let restart_total = Arc::new(AtomicU64::new(0));
@@ -1408,7 +1505,7 @@ fn same_source(recorded: &str, requested: &str) -> bool {
 }
 
 /// `owner/repo[:variant]` -> (repository ID, variant or None), as
-/// `server/serve_options.py`'s `split_model_id`.
+/// `install/serve_options.py`'s `split_model_id`.
 fn split_model_id(value: &str) -> (String, Option<String>) {
     match value.split_once(':') {
         Some((repo, variant)) if !variant.is_empty() => (repo.to_owned(), Some(variant.to_owned())),

@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::chat_format::{ChatFormat, THINK_END, TOOL_CALL_CLOSE};
+use crate::chat_format::{ArgumentLayout, ChatFormat, ToolCallSyntax, TOOL_CALL_CLOSE};
 use crate::output::stop::hold_partial;
 use crate::support::json_codec;
 
@@ -55,6 +55,32 @@ impl ParameterTypes for StaticTypes {
             .get(name)
             .cloned()
             .unwrap_or((HashMap::new(), None))
+    }
+}
+
+/// A JSON string as the template writes it, compact and its characters
+/// unescaped.
+fn json_text(text: &str) -> String {
+    json_codec::dumps(&serde_json::Value::String(text.to_string()))
+        .unwrap_or_else(|_| format!("\"{text}\""))
+}
+
+/// What a call of the "json" kind writes of tool `name` before its
+/// arguments, as the template writes it: its object's name under its key,
+/// then its arguments' key, compact, as the template's tojson writes them,
+/// their characters unescaped.
+fn json_prefix(syntax: &ToolCallSyntax, name: &str) -> String {
+    match syntax.arguments {
+        ArgumentLayout::Json {
+            name_key,
+            arguments_key,
+        } => format!(
+            "{{{}:{},{}:",
+            json_text(name_key),
+            json_text(name),
+            json_text(arguments_key)
+        ),
+        _ => String::new(),
     }
 }
 
@@ -200,6 +226,15 @@ enum State {
     Content,
     Json,
     Name,
+    /// A "json" call's header, up to the name's close.
+    BodyOpen,
+    /// The object's name, as the template writes it, before its arguments.
+    BodyPrefix,
+    /// The arguments object, streamed as written.
+    BodyArguments,
+    /// An arguments object laid out otherwise, read whole at the call's
+    /// close.
+    Body,
     Arguments,
     Parameter,
     Value,
@@ -222,9 +257,9 @@ impl StreamingToolCallProjector {
     ) -> StreamingToolCallProjector {
         let has_policy = true;
         let text_tags = if has_policy {
-            vec![syntax.call_syntax.call_open(), THINK_END.to_string()]
+            vec![syntax.call_syntax.call_open(), syntax.think_close.to_string()]
         } else {
-            vec![THINK_END.to_string()]
+            vec![syntax.think_close.to_string()]
         };
         StreamingToolCallProjector {
             state: ProjectorState {
@@ -259,7 +294,7 @@ impl StreamingToolCallProjector {
     /// openings are text, and only the reasoning's closes are dropped.
     pub fn without_policy(request_id: u64, syntax: &ChatFormat) -> StreamingToolCallProjector {
         let mut projector = Self::new(Box::new(NoTypes), request_id, syntax, false);
-        projector.state.text_tags = vec![THINK_END.to_string()];
+        projector.state.text_tags = vec![syntax.think_close.to_string()];
         projector.state.text_visible = true;
         projector
     }
@@ -268,7 +303,14 @@ impl StreamingToolCallProjector {
     pub fn in_call(&self) -> bool {
         matches!(
             self.state.state,
-            State::Name | State::Arguments | State::Parameter | State::Value
+            State::Name
+                | State::BodyOpen
+                | State::BodyPrefix
+                | State::BodyArguments
+                | State::Body
+                | State::Arguments
+                | State::Parameter
+                | State::Value
         )
     }
 
@@ -349,7 +391,12 @@ impl StreamingToolCallProjector {
             id: call_id,
             name,
         });
-        self.emit_argument("{", events);
+        if self.state.syntax.call_syntax.is_json() {
+            // The name's close, then the call's JSON object.
+            self.state.state = State::BodyOpen;
+        } else {
+            self.emit_argument("{", events);
+        }
     }
 
     fn key(&mut self, name: &str) -> String {
@@ -448,8 +495,45 @@ impl StreamingToolCallProjector {
         self.state.state = State::Arguments;
     }
 
+    /// End a call of the "json" kind at its close, `text` the rest of its
+    /// object. Its arguments streamed as written, after the object's name,
+    /// end at the object's own close; an object laid out otherwise is read
+    /// whole: its arguments, under the syntax's arguments key, or its text
+    /// as written where it holds none, as a cut call keeps its text.
+    fn end_body(&mut self, text: &str, events: &mut Vec<ProjectorEvent>) {
+        if self.state.state == State::BodyArguments {
+            let text = text.trim_end();
+            self.emit_argument(text.strip_suffix('}').unwrap_or(text), events);
+        } else {
+            let key = match self.state.syntax.call_syntax.arguments {
+                ArgumentLayout::Json { arguments_key, .. } => Some(arguments_key),
+                ArgumentLayout::Tags => None,
+            };
+            let value = json_codec::loads(text).ok();
+            let arguments = match (&value, key) {
+                (Some(serde_json::Value::Object(map)), Some(key)) => {
+                    map.get(key).filter(|value| value.is_object())
+                }
+                _ => None,
+            };
+            let rendered = match arguments {
+                Some(arguments) => json_codec::dumps(arguments).unwrap_or_default(),
+                None => text.trim().to_string(),
+            };
+            let rendered = if rendered.is_empty() {
+                "{}".to_string()
+            } else {
+                rendered
+            };
+            self.emit_argument(&rendered, events);
+        }
+        self.finish_call(events);
+    }
+
     fn finish_call(&mut self, events: &mut Vec<ProjectorEvent>) {
-        self.emit_argument("}", events);
+        if !self.state.syntax.call_syntax.is_json() {
+            self.emit_argument("}", events);
+        }
         if let Some(call_id) = self.state.call_id.clone() {
             self.state.closed_calls.push(ToolCall {
                 id: call_id,
@@ -462,7 +546,12 @@ impl StreamingToolCallProjector {
         self.state.function_name = None;
         self.state.argument_fragments.clear();
         self.state.text_visible = false;
-        self.state.state = State::Closing;
+        // A call of the "json" kind ended at its call_close.
+        self.state.state = if self.state.syntax.call_syntax.is_json() {
+            State::Content
+        } else {
+            State::Closing
+        };
     }
 
     /// The tag of `tags` that the pending text spells first, and where.
@@ -545,7 +634,7 @@ impl StreamingToolCallProjector {
                     self.emit_content(&ready, &mut events);
                     self.state.pending =
                         self.state.pending[start + tag.len()..].to_string();
-                    if tag != THINK_END {
+                    if tag != self.state.syntax.think_close {
                         // A call's opening, the other tag.
                         self.state.state = State::Name;
                     }
@@ -560,6 +649,72 @@ impl StreamingToolCallProjector {
                     };
                     self.begin_call(&name, &mut events);
                     continue;
+                }
+                State::BodyOpen => {
+                    // The name's close, which the name left in the text.
+                    let close = self.state.syntax.call_syntax.name_close;
+                    if self.state.pending.len() < close.len()
+                        && close.starts_with(&self.state.pending)
+                    {
+                        break;
+                    }
+                    let pending = std::mem::take(&mut self.state.pending);
+                    self.state.pending = pending
+                        .strip_prefix(close)
+                        .unwrap_or(&pending)
+                        .to_string();
+                    self.state.state = State::BodyPrefix;
+                    continue;
+                }
+                State::BodyPrefix => {
+                    // The object's name, as the template writes it, before
+                    // the arguments, which then stream as written; an object
+                    // laid out otherwise is read whole at the call's close.
+                    let prefix = json_prefix(
+                        &self.state.syntax.call_syntax,
+                        self.state.function_name.as_deref().unwrap_or(""),
+                    );
+                    if self.state.pending.starts_with(&prefix) {
+                        self.state.pending = self.state.pending[prefix.len()..].to_string();
+                        self.state.state = State::BodyArguments;
+                    } else if prefix.starts_with(&self.state.pending) {
+                        break;
+                    } else {
+                        self.state.state = State::Body;
+                    }
+                    continue;
+                }
+                State::BodyArguments | State::Body => {
+                    let close = self.state.syntax.call_syntax.call_close;
+                    if let Some(end) = self.state.pending.find(close) {
+                        let text = self.state.pending[..end].to_string();
+                        self.state.pending =
+                            self.state.pending[end + close.len()..].to_string();
+                        self.end_body(&text, &mut events);
+                        continue;
+                    }
+                    if self.state.state == State::BodyArguments {
+                        // The object's own close, the last character before
+                        // the call's but for whitespace, waits with that
+                        // whitespace for the text after it.
+                        let pending = self.state.pending.clone();
+                        let (ready, held) = hold_partial(&pending, &[close]);
+                        let trimmed = ready.trim_end();
+                        let mut ready = ready.to_string();
+                        let mut held = held.to_string();
+                        if !trimmed.is_empty() {
+                            let index = trimmed.len() - 1;
+                            if ready.as_bytes()[index] == b'}' {
+                                held = format!("{}{}", &ready[index..], held);
+                                ready.truncate(index);
+                            }
+                        }
+                        if !ready.is_empty() {
+                            self.emit_argument(&ready, &mut events);
+                        }
+                        self.state.pending = held;
+                    }
+                    break;
                 }
                 State::Arguments => {
                     // Text between parameters is dropped, but for a tag it
@@ -664,6 +819,17 @@ impl StreamingToolCallProjector {
             if matches!(self.state.state, State::Arguments | State::Parameter) {
                 self.state.pending.clear();
                 self.finish_call(&mut events);
+            }
+            if matches!(
+                self.state.state,
+                State::BodyOpen | State::BodyPrefix | State::BodyArguments | State::Body
+            ) {
+                let state = self.state.state;
+                let mut text = std::mem::take(&mut self.state.pending);
+                if matches!(state, State::BodyOpen | State::BodyPrefix) {
+                    text.clear();
+                }
+                self.end_body(&text, &mut events);
             }
         }
         if self.state.state == State::Closing {

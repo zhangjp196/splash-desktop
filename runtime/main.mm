@@ -322,8 +322,14 @@ void reportStartFailure(engine::FdTransport &transport,
 }
 
 int runNative(const engine::NativeArguments &arguments) {
-  if (const std::filesystem::path caches = splashCaches(); !caches.empty())
-    reportLegacyWeightCache(caches / "weights");
+  const std::filesystem::path caches = splashCaches();
+  const char *weightCache = std::getenv("SPLASH_WEIGHT_CACHE");
+  if ((!weightCache || !*weightCache) && !caches.empty()) {
+    const std::string path = (caches / "weight-images").string();
+    (void)::setenv("SPLASH_WEIGHT_CACHE", path.c_str(), 1);
+  }
+  (void)::setenv("SPLASH_WEIGHT_CACHE_BUILD_ID", SPLASH_BUILD_ID, 1);
+  if (!caches.empty()) reportLegacyWeightCache(caches / "weights");
   engine::FdTransport transport(STDIN_FILENO, STDOUT_FILENO);
   ShutdownSignals signals(transport);
   MemoryPressureMonitor pressureMonitor(transport.controlNotifier());

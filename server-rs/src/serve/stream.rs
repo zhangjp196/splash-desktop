@@ -172,7 +172,11 @@ pub fn stream_callbacks_with_request_log(
     let stop_refs: Vec<&str> = stop_sequences.iter().map(String::as_str).collect();
     let state: Arc<Mutex<StreamState>> = Arc::new(Mutex::new(StreamState {
         started: false,
-        streamer: CallbackStreamer::new(&stop_refs),
+        streamer: CallbackStreamer::with_visible_tags(
+            &stop_refs,
+            Some(tokenizer.as_ref()),
+            &chat_format.visible_tags,
+        ),
         splitter: ReasoningSplitter::new(thinking, Some(&chat_format), tool_calls),
         first_token_batch_tokens: 0,
         stopped: false,

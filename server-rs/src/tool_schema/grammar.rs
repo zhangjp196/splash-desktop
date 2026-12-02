@@ -13,14 +13,16 @@ use std::sync::{Mutex, OnceLock};
 use llguidance::api::{GrammarInit, ParserLimits, TopLevelGrammar};
 use serde_json::{Map, Value};
 
-use crate::chat_format::{ChatFormat, ToolCallSyntax, TOOL_CALL_CLOSE, TOOL_CALL_OPEN};
+use crate::chat_format::{
+    ArgumentLayout, ChatFormat, ToolCallSyntax, TOOL_CALL_CLOSE, TOOL_CALL_OPEN,
+};
 use crate::support::errors::ApiError;
 use crate::support::lru::LruCache;
 
 use super::policy::ToolPolicy;
 use super::schema::{
-    for_each_object_mut, for_each_subschema_mut, is_tag_name, literal_texts, schema_types,
-    schema_with_root, SCHEMA_ANNOTATIONS, SCHEMA_IDENTIFIERS,
+    for_each_object_mut, for_each_subschema_mut, is_tag_name, json_type_names, literal_texts,
+    schema_types, schema_with_root, strict_schema, SCHEMA_ANNOTATIONS, SCHEMA_IDENTIFIERS,
 };
 
 /// The grammar compiler expands these keywords into work proportional to their
@@ -60,14 +62,26 @@ pub fn whitespace_rule() -> String {
 
 /// The text rule of the text outside calls: any text but a spelling of a
 /// call's opening or the reasoning's close.
-fn text_rule() -> String {
-    format!(r"TEXT: /(?s:.*)/ & ~/(?s:.*)({TOOL_CALL_OPEN}|<\/think>)(?s:.*)/")
+fn text_rule(call_tag: &str, think_close: &str) -> String {
+    let forbidden = [call_tag, think_close]
+        .into_iter()
+        .filter(|tag| !tag.is_empty())
+        .map(re_escape)
+        .collect::<Vec<_>>()
+        .join("|");
+    format!(
+        "TEXT: /(?s:.*)/ & ~{}",
+        lark_regex(&format!(r"(?s:.*)({forbidden})(?s:.*)"))
+    )
 }
 
 /// The text rule of the reasoning a generation prompt opened: any text but a
 /// spelling of its close.
-fn think_text_rule() -> String {
-    r"TEXT: /(?s:.*)/ & ~/(?s:.*)<\/think>(?s:.*)/".to_string()
+fn think_text_rule(think_close: &str) -> String {
+    if think_close == "</think>" {
+        return r"TEXT: /(?s:.*)/ & ~/(?s:.*)<\/think>(?s:.*)/".to_string();
+    }
+    text_rule("", think_close)
 }
 
 /// The value `value` spells as Python's `json.dumps` writes it, with the
@@ -93,7 +107,7 @@ fn write_py_json(out: &mut String, value: &Value, compact: bool) {
         Value::Bool(true) => out.push_str("true"),
         Value::Bool(false) => out.push_str("false"),
         Value::Number(number) => out.push_str(&number.to_string()),
-        Value::String(text) => write_py_string(out, text),
+        Value::String(text) => write_py_string(out, text, true),
         Value::Array(items) => {
             out.push('[');
             for (index, item) in items.iter().enumerate() {
@@ -110,7 +124,7 @@ fn write_py_json(out: &mut String, value: &Value, compact: bool) {
                 if index > 0 {
                     out.push_str(separator);
                 }
-                write_py_string(out, key);
+                write_py_string(out, key, true);
                 out.push_str(if compact { ":" } else { ": " });
                 write_py_json(out, item, compact);
             }
@@ -121,8 +135,10 @@ fn write_py_json(out: &mut String, value: &Value, compact: bool) {
 
 /// A string as `json.dumps` writes it with `ensure_ascii`: the controls and
 /// the quotes escaped, and everything outside printable ASCII as `\uXXXX`,
-/// a surrogate pair for a character beyond the basic plane.
-fn write_py_string(out: &mut String, text: &str) {
+/// a surrogate pair for a character beyond the basic plane. Without it, as
+/// `json.dumps(..., ensure_ascii=False)` writes the JSON call's prefix,
+/// everything but the controls, the quotes and the backslash as written.
+fn write_py_string(out: &mut String, text: &str, ensure_ascii: bool) {
     out.push('"');
     for character in text.chars() {
         match character {
@@ -136,7 +152,7 @@ fn write_py_string(out: &mut String, text: &str) {
             _ if (character as u32) < 0x20 => {
                 out.push_str(&format!("\\u{:04x}", character as u32));
             }
-            _ if (character as u32) > 0x7e => {
+            _ if ensure_ascii && (character as u32) > 0x7e => {
                 let code = character as u32;
                 if code > 0xFFFF {
                     let high = 0xD800 + ((code - 0x10000) >> 10);
@@ -150,6 +166,15 @@ fn write_py_string(out: &mut String, text: &str) {
         }
     }
     out.push('"');
+}
+
+/// A string as `json.dumps(text, ensure_ascii=False, separators=(",", ":"))`
+/// writes it, which the JSON call's prefix is built from before the whole
+/// prefix is written as a Lark string.
+fn py_json_string(text: &str) -> String {
+    let mut out = String::new();
+    write_py_string(&mut out, text, false);
+    out
 }
 
 /// The pattern as a lark regex literal, its slashes escaped.
@@ -245,6 +270,46 @@ fn function_opening(syntax: &ToolCallSyntax, name: &str) -> String {
     }
 }
 
+/// What a call of the "json" kind writes of tool `name` before its
+/// arguments, as the template writes it: its object's name under its key,
+/// then its arguments' key, compact, as `ToolCallSyntax.json_prefix` in the
+/// Python oracle writes them, their characters unescaped.
+fn json_prefix(syntax: &ToolCallSyntax, name: &str) -> String {
+    match syntax.arguments {
+        ArgumentLayout::Json { name_key, arguments_key } => format!(
+            "{{{}:{},{}:",
+            py_json_string(name_key),
+            py_json_string(name),
+            py_json_string(arguments_key)
+        ),
+        ArgumentLayout::Tags => String::new(),
+    }
+}
+
+/// The whitespace continuation rule: a run of whitespace the compiler's
+/// bounded lexer takes, then another, so a JSON value inside a call may be
+/// spaced by up to twice [`MAX_WHITESPACE`] characters.
+fn whitespace_continuation_rule() -> String {
+    format!("WS_NEXT: /{}/ /{}/", whitespace(), whitespace())
+}
+
+/// The trailing whitespace rule: one more bounded run after a JSON call,
+/// whose inner lexer has spent its own.
+fn trailing_whitespace_rule() -> String {
+    format!("WS_TAIL: /{}/", whitespace())
+}
+
+/// The arguments of a call of the "json" kind ([`ArgumentLayout::Json`]):
+/// one JSON value of `schema`, then a bounded continuation of whitespace.
+/// Ported from `server/tool_schema.py`'s `_json_arguments`.
+pub fn json_arguments(schema: &Value) -> String {
+    format!(
+        "%llguidance {{}}\nstart: %json {} WS_NEXT?\n{}\n",
+        py_json_dumps_compact(&grammar_compatible_schema(schema)),
+        whitespace_continuation_rule(),
+    )
+}
+
 /// The tags around a parameter's name in a grammar, up to its value. The
 /// name is a lexeme of its own: one spanning "<parameter=url>" would win
 /// over another name that starts like it, and lexing cannot back off.
@@ -280,8 +345,15 @@ fn value_terminals(syntax: &ToolCallSyntax) -> Vec<String> {
 }
 
 /// The arguments of a tool that is not strict: parameters in the chat
-/// template's tags, each with any name and raw text.
+/// template's tags, each with any name and raw text, or for a call of the
+/// "json" kind any object.
 pub fn free_arguments(syntax: &ToolCallSyntax) -> String {
+    if syntax.is_json() {
+        return json_arguments(&Value::Object(Map::from_iter([(
+            "type".to_string(),
+            Value::String("object".into()),
+        )])));
+    }
     let (key_open, key_close) = key_tags(syntax);
     let mut rules = vec![
         "%llguidance {}".to_string(),
@@ -480,16 +552,103 @@ pub fn argument_grammar(schema: &Value, syntax: &ToolCallSyntax) -> Result<Strin
 /// and the text between is TEXT, which cannot spell the close.
 fn reasoning(thinking: bool, chat_format: &ChatFormat) -> (String, Option<String>) {
     let close = format!("<[{}]>", chat_format.think_end_id);
+    let separator = if chat_format.text_frames.is_empty() {
+        ""
+    } else {
+        " WS"
+    };
     if thinking {
-        return ("think ".to_string(), Some(format!("think: TEXT {close}")));
+        return (
+            "think ".to_string(),
+            Some(format!("think: TEXT {close}{separator}")),
+        );
     }
-    if let Some(start) = chat_format.think_start_id {
+    if !chat_format.think_start_ids.is_empty() {
+        let opening = chat_format
+            .think_start_ids
+            .iter()
+            .map(|start| format!("<[{start}]>"))
+            .collect::<Vec<_>>()
+            .join(" ");
         return (
             "think? ".to_string(),
-            Some(format!("think: <[{start}]> TEXT {close}")),
+            Some(format!("think: {opening} TEXT {close}{separator}")),
         );
     }
     (String::new(), None)
+}
+
+/// Write a chat format's frame text as its visible token terminals. A format
+/// names frames as concatenated token spellings; each is a token in the
+/// constrained tokenizer.
+fn written_tags(chat_format: &ChatFormat, text: &str) -> String {
+    let mut offset = 0;
+    let mut written = Vec::new();
+    while offset < text.len() {
+        let tag = chat_format
+            .visible_tags
+            .iter()
+            .copied()
+            .filter(|tag| text[offset..].starts_with(tag))
+            .max_by_key(|tag| tag.len())
+            .expect("chat format frame consists of visible tags");
+        written.push(tag);
+        offset += tag.len();
+    }
+    written.join(" ")
+}
+
+/// The answer text item and the grammar rule that names it: plain text for
+/// Qwen and Flint; framed text blocks for Inkling 2.
+fn answer_text(chat_format: &ChatFormat) -> (String, Option<String>) {
+    let Some(opening) = chat_format.text_frames.first() else {
+        return ("TEXT".into(), None);
+    };
+    let close = chat_format
+        .text_close
+        .expect("framed answer has a close tag");
+    (
+        "texts".into(),
+        Some(format!(
+            "texts: ({} TEXT {})",
+            written_tags(chat_format, opening),
+            written_tags(chat_format, close),
+        )),
+    )
+}
+
+/// A JSON answer in its text frame where the chat format has one; otherwise
+/// retain the fork's whitespace around its ordinary JSON response.
+fn answer_json(schema: &Value, chat_format: &ChatFormat) -> String {
+    let schema = py_json_dumps_compact(&grammar_compatible_schema(schema));
+    let Some(opening) = chat_format.text_frames.first() else {
+        return format!("WS %json {schema} WS");
+    };
+    let close = chat_format
+        .text_close
+        .expect("framed answer has a close tag");
+    format!(
+        "{} %json {schema} {}",
+        written_tags(chat_format, opening),
+        written_tags(chat_format, close),
+    )
+}
+
+/// A JSON grammar's start item: the fork's leading whitespace and JSON, or
+/// the framed answer for families whose template puts JSON inside text.
+fn json_start_answer(schema: &Value, chat_format: &ChatFormat) -> String {
+    let schema = py_json_dumps_compact(&grammar_compatible_schema(schema));
+    let Some(opening) = chat_format.text_frames.first() else {
+        return format!("WS %json {schema}");
+    };
+    let close = chat_format
+        .text_close
+        .expect("framed answer has a close tag");
+    format!(
+        "{} %json {schema} {}",
+        written_tags(chat_format, opening),
+        written_tags(chat_format, close),
+    )
 }
 
 /// The output grammar of a request with a response schema and no tools:
@@ -498,16 +657,16 @@ pub fn json_grammar(schema: &Value, thinking: bool, chat_format: &ChatFormat) ->
     let (think, think_rule) = reasoning(thinking, chat_format);
     let mut grammar = vec![
         "%llguidance {}".to_string(),
-        format!(
-            "start: {think}WS %json {}",
-            py_json_dumps_compact(&grammar_compatible_schema(schema))
-        ),
+        format!("start: {think}{}", json_start_answer(schema, chat_format)),
     ];
     if let Some(think_rule) = think_rule {
         grammar.push(think_rule);
-        grammar.push(think_text_rule());
+        grammar.push(think_text_rule(chat_format.think_close));
     }
     grammar.push(whitespace_rule());
+    if !chat_format.text_frames.is_empty() {
+        grammar.push(trailing_whitespace_rule());
+    }
     grammar.join("\n") + "\n"
 }
 
@@ -622,14 +781,29 @@ pub fn tool_grammar(
     chat_format: &ChatFormat,
 ) -> Result<String, ApiError> {
     let syntax = &chat_format.call_syntax;
-    let argument_schemas = policy.argument_schemas()?;
     let mut strict_arguments: HashMap<String, String> = HashMap::new();
-    for name in policy.schemas().keys() {
-        if !policy.is_strict(name) {
-            continue;
+    if syntax.is_json() {
+        // A call of the "json" kind constrains its arguments as one JSON
+        // value of the tool's schema: the template frames nothing around
+        // them, so the schema is compiled as declared, not framed.
+        for (name, schema) in policy.schemas() {
+            if !policy.is_strict(name) {
+                continue;
+            }
+            strict_arguments.insert(
+                name.clone(),
+                json_arguments(&strict_schema(&json_type_names(schema))),
+            );
         }
-        let schema = argument_schemas.get(name).expect("strict tools are framed");
-        strict_arguments.insert(name.clone(), argument_grammar(schema, syntax)?);
+    } else {
+        let argument_schemas = policy.argument_schemas()?;
+        for name in policy.schemas().keys() {
+            if !policy.is_strict(name) {
+                continue;
+            }
+            let schema = argument_schemas.get(name).expect("strict tools are framed");
+            strict_arguments.insert(name.clone(), argument_grammar(schema, syntax)?);
+        }
     }
     let mut side_grammars: Vec<Value> = Vec::new();
     if strict_arguments.len() < policy.schemas().len() {
@@ -638,7 +812,10 @@ pub fn tool_grammar(
             ("lark_grammar".to_string(), Value::String(free_arguments(syntax))),
         ])));
     }
-    let closing = if syntax.arguments_close.is_empty() {
+    let closing = if syntax.is_json() {
+        // A "json" call's object closes after its arguments.
+        " \"}\"".to_string()
+    } else if syntax.arguments_close.is_empty() {
         String::new()
     } else {
         format!(" {}", tags(syntax, &[syntax.arguments_close]))
@@ -656,10 +833,23 @@ pub fn tool_grammar(
             }
             None => "free_arguments".to_string(),
         };
-        calls.push(format!(
-            "call_{index}: {TOOL_CALL_OPEN} {} @{arguments}{closing} {TOOL_CALL_CLOSE}",
-            function_opening(syntax, name),
-        ));
+        if syntax.is_json() {
+            // The template's call tag, then the header naming the function
+            // and the object's name under its key, then the arguments' key,
+            // streamed as written; the object closes after them.
+            calls.push(format!(
+                "call_{index}: {} {} {} @{arguments}{closing} {} WS_TAIL?",
+                syntax.call_tag,
+                function_opening(syntax, name),
+                py_json_dumps(&Value::String(json_prefix(syntax, name))),
+                syntax.call_close,
+            ));
+        } else {
+            calls.push(format!(
+                "call_{index}: {TOOL_CALL_OPEN} {} @{arguments}{closing} {TOOL_CALL_CLOSE}",
+                function_opening(syntax, name),
+            ));
+        }
     }
     let call = format!(
         "({})",
@@ -668,19 +858,26 @@ pub fn tool_grammar(
             .collect::<Vec<_>>()
             .join(" | ")
     );
+    let (text, framed_text_rule) = answer_text(chat_format);
     let body = if calls.is_empty() {
         // tool_choice "none": neither the text nor a JSON answer starts a call.
         if response_schema.is_none() {
-            "TEXT".to_string()
+            text.clone()
         } else {
             "answer".to_string()
         }
     } else if policy.required || response_schema.is_some() {
-        // A call comes first, set apart from the reasoning by whitespace.
+        // A call comes first. Framed formats begin at a tag; other formats
+        // retain the fork's leading whitespace.
+        let leading = if chat_format.text_frames.is_empty() {
+            "WS "
+        } else {
+            ""
+        };
         let mut body = format!(
-            "WS {call} {}",
+            "{leading}{call} {}",
             if policy.parallel {
-                format!("(TEXT {call})* TEXT")
+                format!("({text} {call})* {text}")
             } else {
                 "WS".to_string()
             }
@@ -690,24 +887,38 @@ pub fn tool_grammar(
         }
         body
     } else if policy.parallel {
-        format!("(TEXT {call})* TEXT")
+        format!("({text} {call})* {text}")
     } else {
-        format!("TEXT ({call} WS)?")
+        format!("{text} ({call} WS)?")
     };
     let (think, think_rule) = reasoning(thinking, chat_format);
     let mut main = vec!["%llguidance {}".to_string(), format!("start: {think}{body}")];
     if let Some(response_schema) = response_schema.filter(|_| !policy.required) {
-        main.push(format!(
-            "answer: WS %json {} WS",
-            py_json_dumps_compact(&grammar_compatible_schema(response_schema))
-        ));
+        let answer = answer_json(response_schema, chat_format);
+        if chat_format.text_frames.is_empty() {
+            main.push(format!("answer: {answer}"));
+        } else {
+            main.push(format!("answer: {answer} WS_TAIL?"));
+        }
     }
     if let Some(think_rule) = think_rule {
         main.push(think_rule);
     }
     main.extend(calls);
     main.push(whitespace_rule());
-    main.push(text_rule());
+    if syntax.is_json() || !chat_format.text_frames.is_empty() {
+        // A JSON call or framed answer can end with one bounded whitespace run.
+        main.push(trailing_whitespace_rule());
+    }
+    let call_tag = if syntax.call_tag.is_empty() {
+        TOOL_CALL_OPEN
+    } else {
+        syntax.call_tag
+    };
+    if let Some(framed_text_rule) = framed_text_rule {
+        main.push(framed_text_rule);
+    }
+    main.push(text_rule(call_tag, chat_format.think_close));
     side_grammars.insert(
         0,
         Value::Object(Map::from_iter([

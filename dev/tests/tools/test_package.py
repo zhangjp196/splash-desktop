@@ -31,14 +31,14 @@ def write_source(root):
     for folder, names in (
         ("install", package.INSTALL_FILES),
         ("install/completions", package.COMPLETION_FILES),
-        ("server", package.SERVER_FILES),
-        ("server/dialects", package.DIALECT_FILES),
-        ("server/chat-assets", package.CHAT_ASSET_FILES),
         ("build", package.ENGINE_FILES),
     ):
         (root / folder).mkdir(parents=True, exist_ok=True)
         for name in names:
             (root / folder / name).write_text("fixture")
+    rust_server = root / "server-rs/target/release" / package.SERVER_FILE
+    rust_server.parent.mkdir(parents=True)
+    rust_server.write_text("#!/bin/sh\nexit 0\n")
     for name in package.LICENSE_FILES:
         (root / name).write_text("license")
 
@@ -50,14 +50,14 @@ class PackageTests(unittest.TestCase):
             for folder, names in (
                 ("install", package.INSTALL_FILES),
                 ("install/completions", package.COMPLETION_FILES),
-                ("server", package.SERVER_FILES),
-                ("server/dialects", package.DIALECT_FILES),
-                ("server/chat-assets", package.CHAT_ASSET_FILES),
                 ("build", ("splash", "splash.metallib")),
             ):
                 (root / folder).mkdir(parents=True)
                 for name in names:
                     (root / folder / name).write_text("fixture")
+            rust_server = root / "server-rs/target/release" / package.SERVER_FILE
+            rust_server.parent.mkdir(parents=True)
+            rust_server.write_text("#!/bin/sh\nexit 0\n")
             for name in package.LICENSE_FILES:
                 (root / name).write_text("fixture")
             (root / "install/download-token").write_text("hf_legacycredential")
@@ -104,14 +104,14 @@ class PackageTests(unittest.TestCase):
             stage.mkdir()
             for folder, names in (
                 ("install", package.INSTALL_FILES),
-                ("server", package.SERVER_FILES),
-                ("server/dialects", package.DIALECT_FILES),
-                ("server/chat-assets", package.CHAT_ASSET_FILES),
                 ("build", (*package.ENGINE_FILES, *package.OPTIONAL_ENGINE_FILES)),
             ):
                 (root / folder).mkdir(parents=True)
                 for name in names:
                     (root / folder / name).write_text("fixture")
+            rust_server = root / "server-rs/target/release" / package.SERVER_FILE
+            rust_server.parent.mkdir(parents=True)
+            rust_server.write_text("#!/bin/sh\nexit 0\n")
             for name in package.LICENSE_FILES:
                 (root / name).write_text("license")
             completions = root / "install/completions"
@@ -127,8 +127,10 @@ class PackageTests(unittest.TestCase):
             (completions / "models").chmod(0o755)
             (completions / "private-junk").write_text("must not ship")
             (root / "install/private-junk").write_text("must not ship")
-            (root / "server/local.log").write_text("must not ship")
-            (root / "server/chat-assets/private-junk").write_text("must not ship")
+            rust_server = root / "server-rs/target/release" / package.SERVER_FILE
+            rust_server.parent.mkdir(parents=True)
+            rust_server.write_text("rust service fixture")
+            (rust_server.parent / "private-junk").write_text("must not ship")
             token = root / "install/download-token"
             token.write_text("hf_testdistributiontoken")
             with mock.patch.object(package, "ROOT", root):
@@ -137,13 +139,13 @@ class PackageTests(unittest.TestCase):
                 {p.name for p in stage.iterdir()},
                 {
                     "install",
-                    "server",
                     "engine",
                     "LICENSE",
                     "THIRD_PARTY_NOTICES",
                     "release.json",
                 },
             )
+            self.assertFalse((stage / "server").exists())
             self.assertEqual(
                 {p.name for p in (stage / "install").iterdir()},
                 {*package.INSTALL_FILES, "completions"},
@@ -156,31 +158,13 @@ class PackageTests(unittest.TestCase):
                     (shipped / name).read_bytes(), (completions / name).read_bytes()
                 )
             self.assertEqual(
-                {p.name for p in (stage / "server").iterdir()},
-                {*package.SERVER_FILES, "dialects", "chat-assets"},
-            )
-            self.assertEqual(
                 {p.name for p in (stage / "engine").iterdir()},
-                {*package.ENGINE_FILES, *package.OPTIONAL_ENGINE_FILES},
+                {*package.ENGINE_FILES, package.SERVER_FILE, *package.OPTIONAL_ENGINE_FILES},
             )
-            dialects = stage / "server/dialects"
             self.assertEqual(
-                {p.name for p in dialects.iterdir()}, set(package.DIALECT_FILES)
+                (stage / "engine" / package.SERVER_FILE).read_text(),
+                "rust service fixture",
             )
-            for name in package.DIALECT_FILES:
-                self.assertEqual(
-                    (dialects / name).read_bytes(),
-                    (root / "server/dialects" / name).read_bytes(),
-                )
-            assets = stage / "server/chat-assets"
-            self.assertEqual(
-                {p.name for p in assets.iterdir()}, set(package.CHAT_ASSET_FILES)
-            )
-            for name in package.CHAT_ASSET_FILES:
-                self.assertEqual(
-                    (assets / name).read_bytes(),
-                    (root / "server/chat-assets" / name).read_bytes(),
-                )
             self.assertNotIn(
                 "hf_testdistributiontoken", (stage / "release.json").read_text()
             )
@@ -203,7 +187,7 @@ class PackageTests(unittest.TestCase):
                 package.stage_runtime(stage, "test")
             self.assertEqual(
                 {p.name for p in (stage / "engine").iterdir()},
-                set(package.ENGINE_FILES),
+                {*package.ENGINE_FILES, package.SERVER_FILE},
             )
             self.assertEqual(
                 json.loads((stage / "release.json").read_text())["version"], "test"
@@ -260,8 +244,10 @@ class PackageTests(unittest.TestCase):
             pip, *smoke = (call.args[0] for call in runs.call_args_list)
             self.assertEqual(pip[1:4], ["-m", "pip", "install"])
             self.assertEqual(len(smoke), 3)
-            for command in smoke:
-                self.assertIn("-B", command)
+            self.assertIn("-B", smoke[0])
+            self.assertIn("--help", smoke[1])
+            self.assertNotIn("-B", smoke[1])
+            self.assertIn("-B", smoke[2])
 
     def test_every_installer_module_and_the_suggested_models_ship(self):
         # The packaged launcher and installer import these by module name, and
@@ -288,6 +274,9 @@ class PackageTests(unittest.TestCase):
                     exec(compile(source, "paths.py", "exec"), namespace)
                     self.assertTrue(namespace["PACKAGED"])
                     self.assertEqual(namespace["BINARY"], prefix / "engine/splash")
+                    self.assertEqual(
+                        namespace["SERVER"], prefix / "engine/splash-server"
+                    )
                     self.assertEqual(namespace["PYTHON"], prefix / "python/bin/python3")
                     results.append((namespace["MODELS"], namespace["RUNTIME"]))
                 self.assertEqual(results[0], results[1])

@@ -10,8 +10,8 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 use serde_json::Value as Json;
 
-use splash_server::chat_format::{flint, qwen};
-use splash_server::constraints::Grammar;
+use splash_server::chat_format::{flint, inkling2, qwen};
+use splash_server::constraints::{ConstraintFactory, ConstraintTokenizer, Grammar};
 use splash_server::output::projector::ParameterTypes;
 use splash_server::support::errors::ApiError;
 use splash_server::tool_schema::grammar::{argument_grammar, free_arguments, grammar_compatible_schema};
@@ -1384,4 +1384,301 @@ fn debug_named_choice_full_compile() {
             }
         }
     }
+}
+
+// --------------------------------------------- Inkling 2's JSON call grammar
+
+/// Inkling 2's special tokens at the ids its chat format states, each one
+/// token of the toy tokenizer the JSON-call grammars compile over.
+const INKLING_SPECIAL: &[(&str, u32)] = &[
+    ("<|message_model|>", 200001),
+    ("<|message_user|>", 200002),
+    ("<|message_tool|>", 200003),
+    ("<|content_model_end_sampling|>", 200006),
+    ("<|content_text|>", 200007),
+    ("<|content_thinking|>", 200008),
+    ("<|content_invoke_tool_json|>", 200009),
+    ("<|end_message|>", 200010),
+    ("<|content_tool_error|>", 200011),
+    ("<|content_invoke_tool_text|>", 200012),
+    ("<|content_image|>", 200013),
+];
+
+/// The end-of-sampling token Inkling 2's format stops on.
+const INKLING_EOS: u32 = 200006;
+
+/// A tokenizer of Inkling 2's vocabulary: every byte a token of its own, and
+/// the family's special tokens at the ids its chat format states, as the
+/// Python tests' tokenizer has them, but with no model weights needed.
+fn inkling_tokenizer() -> ConstraintTokenizer {
+    let vocabulary = inkling2().vocabulary as usize;
+    let mut tokens: Vec<Vec<u8>> = (0..=255u8).map(|byte| vec![byte]).collect();
+    tokens.resize(vocabulary, Vec::new());
+    for (text, id) in INKLING_SPECIAL {
+        let mut bytes = vec![toktrie::TokTrie::SPECIAL_TOKEN_MARKER];
+        bytes.extend_from_slice(text.as_bytes());
+        tokens[*id as usize] = bytes;
+    }
+    let trie = toktrie::TokTrie::from(
+        &toktrie::TokRxInfo::new(inkling2().vocabulary, INKLING_EOS),
+        &tokens,
+    )
+    .with_eos_tokens(&[INKLING_EOS]);
+    ConstraintTokenizer {
+        env: Arc::new(toktrie::ApproximateTokEnv::new(trie)),
+    }
+}
+
+/// `text` as the toy tokenizer encodes it: each special token its own id,
+/// every other character as its bytes' tokens.
+fn encode_inkling(text: &str) -> Vec<u32> {
+    let mut ids: Vec<u32> = Vec::new();
+    let mut rest = text;
+    'text: while !rest.is_empty() {
+        for (tag, id) in INKLING_SPECIAL {
+            if let Some(after) = rest.strip_prefix(tag) {
+                ids.push(*id);
+                rest = after;
+                continue 'text;
+            }
+        }
+        let character = rest.chars().next().expect("checked non-empty");
+        let mut buffer = [0u8; 4];
+        for byte in character.encode_utf8(&mut buffer).bytes() {
+            ids.push(u32::from(byte));
+        }
+        rest = &rest[character.len_utf8()..];
+    }
+    ids
+}
+
+/// Whether `grammar`, compiled by the constraint factory over Inkling 2's
+/// tokenizer, accepts `text` whole: its tokens consume and the grammar may
+/// then end.
+fn inkling_accepts(factory: &ConstraintFactory, grammar: &str, text: &str) -> bool {
+    let Ok(constraint) = factory.create(&Grammar::List(grammar.to_string())) else {
+        return false;
+    };
+    let tokens = encode_inkling(text);
+    if constraint.commit(&tokens).is_err() {
+        return false;
+    }
+    let Ok(mask) = constraint.masks(&[]) else {
+        return false;
+    };
+    let (word_index, bit) = ((INKLING_EOS / 32) as usize, INKLING_EOS % 32);
+    let word = u32::from_le_bytes(
+        mask[word_index * 4..word_index * 4 + 4]
+            .try_into()
+            .expect("mask word"),
+    );
+    (word >> bit) & 1 == 1
+}
+
+/// A call as Inkling 2's template writes it: the model's message named for
+/// the function, then the compact JSON object naming it again and holding its
+/// arguments, closed by the message end (Python's `inkling2_call`).
+fn inkling_json_call(name: &str, arguments: Value) -> String {
+    format!(
+        "<|message_model|>{name}<|content_invoke_tool_json|>{{\"name\":\"{name}\",\"args\":{}}}<|end_message|>",
+        serde_json::to_string(&arguments).expect("arguments serialize"),
+    )
+}
+
+/// The policy of the two tools the Inkling tests offer, both strict or
+/// neither, under a required choice and no parallel calls.
+fn inkling_tool_policy(strict: bool) -> ToolPolicy {
+    let tools = json!([
+        {"type": "function", "function": {
+            "name": "weather",
+            "strict": strict,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "city": {"type": "string"},
+                    "days": {"type": "integer"},
+                },
+                "required": ["city"],
+                "additionalProperties": false,
+            },
+        }},
+        {"type": "function", "function": {
+            "name": "time",
+            "strict": strict,
+            "parameters": {
+                "type": "object",
+                "properties": {"zone": {"type": "string"}},
+                "additionalProperties": false,
+            },
+        }},
+    ]);
+    normalize_tools(Some(&tools), Some(&json!("required")), Some(&json!(false)), None)
+        .expect("policy builds")
+        .1
+        .expect("policy present")
+}
+
+/// The first grammar of a tool grammar's list, whose lark text the tests read.
+fn first_lark(grammar: &str) -> String {
+    let parsed: Value = serde_json::from_str(grammar).expect("tool grammar is JSON");
+    parsed["grammars"][0]["lark_grammar"]
+        .as_str()
+        .expect("first grammar's lark text")
+        .to_string()
+}
+
+#[test]
+fn an_inkling_json_call_names_a_tool_and_writes_its_arguments_as_json() {
+    let format = inkling2();
+    let factory = ConstraintFactory::new(&inkling_tokenizer(), &format).expect("factory builds");
+    let grammar = tool_grammar(&inkling_tool_policy(true), false, None, &format)
+        .expect("grammar builds");
+    // The call opens at the message tag, names the function as the template
+    // does, writes the object's name under "name" and its arguments under
+    // "args", and closes at the message end.
+    let lark = first_lark(&grammar);
+    assert!(
+        lark.contains(
+            r#"call_0: <|message_model|> "weather" <|content_invoke_tool_json|> "{\"name\":\"weather\",\"args\":" @arguments_0 "}" <|end_message|> WS_TAIL?"#
+        ),
+        "{lark}"
+    );
+    // A strict tool's arguments are one JSON value of its schema, whose runs
+    // of whitespace the continuation rule extends.
+    let arguments = parsed_grammar(&grammar, "arguments_0");
+    assert!(
+        arguments.starts_with(r#"%llguidance {}"#),
+        "{arguments}"
+    );
+    assert!(arguments.contains(r#"start: %json {"type":"object""#), "{arguments}");
+    assert!(arguments.contains("WS_NEXT?"), "{arguments}");
+    assert!(arguments.contains("\"additionalProperties\":false"), "{arguments}");
+
+    // The valid call, and one whose argument the schema allows, are accepted.
+    for arguments in [
+        json!({"city": "Paris"}),
+        json!({"city": "Paris", "days": 3}),
+    ] {
+        let call = inkling_json_call("weather", arguments);
+        assert!(inkling_accepts(&factory, &grammar, &call), "{call}");
+    }
+}
+
+#[test]
+fn an_inkling_json_call_to_an_unoffered_tool_is_rejected() {
+    let format = inkling2();
+    let factory = ConstraintFactory::new(&inkling_tokenizer(), &format).expect("factory builds");
+    let grammar = tool_grammar(&inkling_tool_policy(true), false, None, &format)
+        .expect("grammar builds");
+    // The grammar writes each offered tool's name itself; a name it does not
+    // offer matches no call.
+    let unknown = inkling_json_call("search", json!({"city": "Paris"}));
+    assert!(!inkling_accepts(&factory, &grammar, &unknown), "{unknown}");
+    // Even when the object's "name" repeats an offered tool, the message
+    // header is what opens the call.
+    let misnamed = json!({"name": "weather", "args": {"city": "Paris"}});
+    let call = format!(
+        "<|message_model|>search<|content_invoke_tool_json|>{call}<|end_message|>",
+        call = serde_json::to_string(&misnamed).expect("serializes"),
+    );
+    assert!(!inkling_accepts(&factory, &grammar, &call), "{call}");
+}
+
+#[test]
+fn inkling_json_arguments_that_violate_the_tool_schema_are_rejected() {
+    let format = inkling2();
+    let factory = ConstraintFactory::new(&inkling_tokenizer(), &format).expect("factory builds");
+    let grammar = tool_grammar(&inkling_tool_policy(true), false, None, &format)
+        .expect("grammar builds");
+    for arguments in [
+        // A required argument is missing.
+        json!({"days": 3}),
+        // A declared argument has the wrong type.
+        json!({"city": 3}),
+        // The schema closes the object to names it does not declare.
+        json!({"city": "Paris", "extra": 1}),
+        // A nested value is of the wrong type.
+        json!({"city": ["Paris"]}),
+    ] {
+        let call = inkling_json_call("weather", arguments.clone());
+        assert!(!inkling_accepts(&factory, &grammar, &call), "{arguments} in {call}");
+    }
+}
+
+#[test]
+fn an_inkling_json_call_that_is_not_strict_compiles_and_takes_any_object() {
+    let format = inkling2();
+    let factory = ConstraintFactory::new(&inkling_tokenizer(), &format).expect("factory builds");
+    let grammar = tool_grammar(&inkling_tool_policy(false), false, None, &format)
+        .expect("grammar builds");
+    // A non-strict call's arguments are free: any JSON object at all, not the
+    // tag layout of the other families.
+    let free = parsed_grammar(&grammar, "free_arguments");
+    assert!(free.contains(r#"start: %json {"type":"object""#), "{free}");
+    assert!(free.contains("WS_NEXT?"), "{free}");
+    assert!(!free.contains("<parameter="), "{free}");
+    factory
+        .create(&Grammar::List(grammar.clone()))
+        .expect("the free grammar compiles");
+    for arguments in [
+        json!({}),
+        json!({"city": "Paris"}),
+        json!({"anything": [1, 2], "nested": {"a": true}}),
+    ] {
+        let call = inkling_json_call("weather", arguments.clone());
+        assert!(inkling_accepts(&factory, &grammar, &call), "{arguments} in {call}");
+    }
+    // The function's name is still fixed per offered tool.
+    let unknown = inkling_json_call("search", json!({}));
+    assert!(!inkling_accepts(&factory, &grammar, &unknown), "{unknown}");
+}
+
+/// The lark grammar of the side grammar `name` in a tool grammar's list.
+fn parsed_grammar(grammar: &str, name: &str) -> String {
+    let parsed: Value = serde_json::from_str(grammar).expect("tool grammar is JSON");
+    parsed["grammars"]
+        .as_array()
+        .expect("grammars array")
+        .iter()
+        .find(|item| item["name"] == name)
+        .and_then(|item| item["lark_grammar"].as_str())
+        .unwrap_or_else(|| panic!("no side grammar {name}"))
+        .to_string()
+}
+
+#[test]
+fn inkling_json_responses_use_text_frames_and_reasoning_tags() {
+    let format = inkling2();
+    let factory = ConstraintFactory::new(&inkling_tokenizer(), &format).expect("factory builds");
+    let schema = json!({
+        "type": "object",
+        "properties": {"ok": {"type": "boolean"}},
+        "required": ["ok"],
+        "additionalProperties": false,
+    });
+    let grammar = json_grammar(&schema, false, &format);
+    let framed = "<|message_model|><|content_text|>{\"ok\":true}<|end_message|>";
+    assert!(inkling_accepts(&factory, &grammar, framed), "{grammar}");
+    assert!(!inkling_accepts(&factory, &grammar, r#"{"ok":true}"#));
+
+    let with_reasoning = concat!(
+        "<|message_model|><|content_thinking|>analysis<|end_message|> ",
+        "<|message_model|><|content_text|>{\"ok\":true}<|end_message|>"
+    );
+    assert!(inkling_accepts(&factory, &grammar, with_reasoning), "{grammar}");
+}
+
+#[test]
+fn inkling_tool_text_is_framed_and_can_precede_a_json_call() {
+    let format = inkling2();
+    let factory = ConstraintFactory::new(&inkling_tokenizer(), &format).expect("factory builds");
+    let mut policy = inkling_tool_policy(false);
+    policy.required = false;
+    let grammar = tool_grammar(&policy, false, None, &format).expect("grammar builds");
+    let text = "<|message_model|><|content_text|>Hello<|end_message|>";
+    assert!(inkling_accepts(&factory, &grammar, text), "{grammar}");
+    let call = inkling_json_call("weather", json!({"city": "Paris"}));
+    let answer_and_call = format!("{text}{call}");
+    assert!(inkling_accepts(&factory, &grammar, &answer_and_call), "{grammar}");
+    assert!(!inkling_accepts(&factory, &grammar, "Hello"));
 }

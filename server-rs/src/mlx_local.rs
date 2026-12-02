@@ -419,21 +419,44 @@ fn image_processor(target_dir: &Path) -> Result<Value, String> {
     let processor = target_dir.join("processor_config.json");
     if processor.is_file() {
         let config = read_json(&processor, "processor config")?;
-        return config.get("image_processor").cloned()
-            .ok_or_else(|| "processor_config.json has no image_processor".into());
+        let mut image_processor = config.get("image_processor").cloned()
+            .ok_or_else(|| "processor_config.json has no image_processor".to_owned())?;
+        // Transformers stores the processor class beside image_processor.
+        // Carry it into validation so model identity survives this split.
+        if let (Some(processor_class), Some(image_processor)) = (
+            config.get("processor_class"),
+            image_processor.as_object_mut(),
+        ) {
+            image_processor.insert("processor_class".into(), processor_class.clone());
+        }
+        return Ok(image_processor);
     }
     Err("vision MLX model is missing preprocessor_config.json or processor_config.json".into())
 }
 
 fn validate_processor(config: &Value) -> Result<(), String> {
+    let inkling = config.get("image_processor_type").and_then(Value::as_str)
+        == Some("Inkling2ImageProcessor")
+        || matches!(
+            config.get("processor_class").and_then(Value::as_str),
+            Some("Inkling2Processor" | "Inkling2ImageProcessor"),
+        );
+    // Inkling2's native processor fixes these sizes when its config omits them.
     let expected = [
-        ("patch_size", Value::from(16)),
+        ("patch_size", Value::from(if inkling { 20 } else { 16 })),
         ("temporal_patch_size", Value::from(2)),
         ("merge_size", Value::from(2)),
         ("image_mean", serde_json::json!([0.5, 0.5, 0.5])),
         ("image_std", serde_json::json!([0.5, 0.5, 0.5])),
     ];
-    if !config.is_object() || expected.iter().any(|(key, value)| config.get(*key) != Some(value)) {
+    let invalid = !config.is_object() || expected.iter().any(|(key, value)| {
+        if inkling && !matches!(*key, "image_mean" | "image_std") {
+            config.get(*key).is_some_and(|actual| actual != value)
+        } else {
+            config.get(*key) != Some(value)
+        }
+    });
+    if invalid {
         return Err("unsupported vision preprocessing configuration".into());
     }
     Ok(())

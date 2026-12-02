@@ -32,10 +32,6 @@ from dev.tests.installer_fixtures import (
     write_gguf,
 )
 from install import assembly, families, gguf, local, models, upstream
-from server import constraints
-from server.chat_format import FLINT
-from server.chat_templates import NATIVE, ChatTemplates
-from server.tokenization import PromptTokenizer
 
 FIXTURES = CONFIGS / "flint"
 TEMPLATE = (CONFIGS.parent / "chat_templates/flint.jinja").read_text()
@@ -267,7 +263,7 @@ class FlintGgufTests(unittest.TestCase):
                 with self.assertRaisesRegex(models.ModelError, reason):
                     gguf.model_config(self.metadata(values))
 
-    def test_the_derived_tokenizer_is_flint_s_and_its_format_s(self):
+    def test_the_derived_tokenizer_has_flint_s_format(self):
         metadata = self.metadata()
         files = gguf.tokenizer_files(metadata)
         for name, data in files.items():
@@ -312,16 +308,8 @@ class FlintGgufTests(unittest.TestCase):
             (tokenizer.bos_token, tokenizer.eos_token, tokenizer.pad_token),
             ("<|begin_of_text|>", "<|end_of_text|>", "<|end_of_text|>"),
         )
-        # The server reads it in Flint's chat format, reuses its prompts'
-        # tokens after <|assistant|> and serves its template unchanged.
-        constraints.validate_tokenizer(tokenizer, FLINT)
-        self.assertTrue(PromptTokenizer(tokenizer, FLINT.message_boundary).enabled)
+        # The installer preserves the model's released chat template.
         self.assertEqual(files["tokenizer/chat_template.jinja"].decode(), TEMPLATE)
-        template = ChatTemplates(tokenizer).select(None)
-        self.assertEqual(template.later_system, NATIVE)
-        self.assertEqual(
-            set(template.generation_prompts.values()), {("<|assistant|>", (150004,))}
-        )
 
     def test_the_screen_reads_every_tensor_of_the_real_file(self):
         table = tensor_table()

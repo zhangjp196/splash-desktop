@@ -33,7 +33,7 @@ MODEL = "mlx-community/Qwen3.8-27B-4bit"
 CONFIGS = Path(__file__).resolve().parent / "fixtures" / "model-configs"
 # The commit the main branch of every family's draft repository names.
 DRAFT_COMMIT = "d" * 40
-# The image preprocessing Splash implements (server/images.py).
+# The image preprocessing implemented by the Rust server.
 PROCESSOR = {
     "patch_size": 16,
     "temporal_patch_size": 2,

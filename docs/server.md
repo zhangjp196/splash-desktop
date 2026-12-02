@@ -17,8 +17,9 @@ such as `nvidia/Qwen3.8-27B-NVFP4` or `unsloth/Qwen3.8-27B-NVFP4`, or a GGUF
 repository and variant, `OWNER/REPO:VARIANT`, such as
 `unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M`.
 Splash identifies the model from its own metadata and pairs the DFlash2 draft
-trained for it. The first serve sets up Python dependencies and downloads the
-model and its draft; each start loads the weights into memory
+trained for it. The command-line launcher sets up its Python installer
+dependencies and prepares the model and its draft; the Rust service then loads
+the weights into memory
 ([Weight loading](internals.md#weight-loading)) and follows the model's
 revision ([Revisions](#revisions)). `--model-dir DIRECTORY` serves a target
 already on disk instead: a directory holding an MLX affine 4-bit, group-64
@@ -33,28 +34,11 @@ upgrading.
 
 ### Engine restarts and sleep
 
-An engine that fails is restarted at once. If it fails again within 60 s of
-starting, the next restart waits 5 s, doubling up to 60 s; after the sixth such
-failure in a row (failed restarts count) Splash stops restarting it, and
-requests get 500 `engine_failed` until the server is restarted; its message
-names the crash trace when
-`SPLASH_CRASH_TRACE=1` recorded one
-([crash traces](internals.md#failures-and-crash-traces)). Meanwhile generation requests get
-503 `engine_recovering`, whose message names the last failure. An engine whose
-loop leaves a status request unanswered for 30 seconds, while requests are
-pending or during a background status refresh, is failed and restarted by the
-same rules. A restarted engine serves what the first one announced: the same
-options give it the same concurrency and image input, and without
-`--max-context` the server passes it the first engine's context to keep
-([Neural Engine prefill](internals.md#neural-engine-prefill)). One that announces other
-limits, as once the Mac's memory budget shrank below that context, stops the
-restarts at once.
-
-A request the engine had started at each of the last two failures it died by a
-fault signal (SIGSEGV, SIGBUS, SIGABRT and the like) is refused with 400
-`request_quarantined` until the server restarts, so resending it cannot crash
-the engine a third time. Its message names the crash trace when one was
-recorded.
+The Rust service supervises the native engine and retries failed engine starts
+with bounded backoff. While the engine recovers, generation requests receive
+503 `engine_recovering`. If recovery exhausts its retries, restart the service.
+The former Python server's crash-trace replay and request quarantine are not
+part of this service.
 
 Timeouts and keep-alives count only time the Mac is awake: a request in flight
 when the Mac sleeps continues when it wakes. While requests run, Splash keeps
@@ -785,7 +769,6 @@ are not moved.
 | Hugging Face cache (`HF_HUB_CACHE`, by default `~/.cache/huggingface/hub`) | Model and draft downloads, with Splash's pins under `refs/splash` and the commit of a default branch as `refs/main` ([revisions](#revisions)). |
 | `~/Library/Caches/Splash/prefix-cache` (`--cache-dir`) | The [persistent cache](#persistent-cache), with `--persistent-cache` only, within the [SSD cache](#ssd-cache)'s limit. Every start removes the caches there that nobody used for 14 days. |
 | `$TMPDIR/splash-cache-*` | The [SSD cache](#ssd-cache)'s files, on by default, without `--persistent-cache`, or when another process holds the persistent cache's directory or it cannot be used: one of KV pages and one of states, together at most about the SSD cache's limit: under `auto` a quarter of the volume's free space beyond its floor, up to 64 GiB, or the size `--max-cache-disk` sets while the volume keeps its floor. Each is unlinked as it is created, so no directory lists it and macOS's storage settings count it as System Data, and its space returns when the engine exits, even after a crash. `--cache-dir` does not move them; they follow `TMPDIR`. |
-| `~/Library/Logs/Splash/crash` | [Crash traces](internals.md#failures-and-crash-traces), with `SPLASH_CRASH_TRACE=1` only. |
 | Pi's `models.json` (`~/.pi/agent`, or `PI_CODING_AGENT_DIR`) and the Hermes profile (`~/.hermes/profiles/splash`, or `splash-<port>`) | The settings `splash pi` and `splash hermes` write ([agent launchers](#agent-launchers)). Every agent keeps its sessions in its own home; `splash claude`, `codex` and `opencode` pass their settings at launch and write none. |
 
 ## API model aliases
@@ -1026,7 +1009,12 @@ root, or do not exist, as with Hermes before its managed runtime, delete the old
 homes with the sessions Splash started there, and the files Hermes added to a
 checkout's `install/`, which `git status` lists as untracked.
 
-Splash 1.1 kept prepared copies of the weights in
-`~/Library/Caches/Splash/weights` (or the directory `SPLASH_WEIGHT_CACHE`
-named), which nothing reads now and which can be deleted. While the default
-directory remains, the native runtime says so when it starts, with its size.
+The native runtime keeps prepared weight images under
+`~/Library/Caches/Splash/weight-images` (or the root named by
+`SPLASH_WEIGHT_CACHE`). A cache miss generates each image and publishes it
+atomically; later starts map matching images directly into Metal buffers. Cache
+entries are scoped to the build, model source identity and image plan. The model
+settings page clears all prepared weight images. This cache is separate from the
+SSD prefix cache. The older Splash 1.1 copies under
+`~/Library/Caches/Splash/weights` are still unused and can be deleted; the
+runtime reports their size while they remain.

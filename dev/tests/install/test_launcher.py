@@ -15,10 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from dev.tests.server_fixtures import keep_stop_signals, server_arguments
-from install import launcher
-from server import serve_options
-from server import server as api
+from dev.tests.process_fixtures import keep_stop_signals
+from install import launcher, serve_options
 
 MODEL_ID = "community/custom-splash"
 
@@ -61,7 +59,7 @@ class LauncherTests(unittest.TestCase):
             "SPLASH_DEFAULT_REASONING_EFFORT",
         ):
             os.environ.pop(name, None)
-        keep_stop_signals(self)
+        keep_stop_signals(self, launcher.STOP_SIGNALS)
         # Serve installs models under a models root of the test's.
         models = Path(self.enterContext(tempfile.TemporaryDirectory())) / "models"
         self.enterContext(mock.patch.object(launcher.paths, "MODELS", models))
@@ -159,9 +157,17 @@ class LauncherTests(unittest.TestCase):
                 factory.return_value.__enter__.return_value.bind.assert_called_once_with(
                     (expected, 9123)
                 )
-                served = api.parse_args(server_arguments(execute.call_args.args[1]))
-                self.assertEqual(served.host, expected)
-                self.assertEqual(served.allowed_host, ["proxy.example"])
+                binary, argv, _environment = execute.call_args.args
+                self.assertEqual(binary, str(launcher.paths.SERVER))
+                self.assertEqual(argv[:2], [str(launcher.paths.SERVER), "serve"])
+                if host and host != "127.0.0.1":
+                    self.assertEqual(argv[argv.index("--host") + 1], expected)
+                else:
+                    self.assertNotIn("--host", argv)
+                self.assertEqual(
+                    argv[argv.index("--allowed-host") + 1], "proxy.example"
+                )
+                self.assertEqual(argv[argv.index("--port") + 1], "9123")
 
     def test_invalid_bind_address_fails_before_model_work(self):
         with (
@@ -211,28 +217,30 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(json.loads(lock_path.read_text()), owner)
 
             def check_exec(binary, argv, environment):
-                self.assertEqual(binary, str(launcher.paths.PYTHON))
-                # test_serve_options.py checks every shared option; these
-                # are the launcher's own and the shared options it was given.
-                with mock.patch.dict(os.environ, environment):
-                    served = api.parse_args(server_arguments(argv))
+                self.assertEqual(binary, str(launcher.paths.SERVER))
+                self.assertEqual(argv[:2], [str(launcher.paths.SERVER), "serve"])
                 self.assertEqual(
-                    (served.binary, served.model, served.port),
-                    (str(launcher.paths.BINARY), MODEL_ID, serve_options.DEFAULT_PORT),
+                    argv[argv.index("--binary") + 1], str(launcher.paths.BINARY)
                 )
                 self.assertEqual(
-                    (served.max_context, served.max_memory, served.kv_format),
-                    (102400, 28 * 1024**3, "bf16"),
+                    argv[argv.index("--port") + 1], str(serve_options.DEFAULT_PORT)
                 )
-                self.assertEqual(
-                    served.allowed_origin, [("tauri", "localhost", None), "*"]
-                )
-                self.assertTrue(served.no_webui)
+                self.assertEqual(argv[argv.index("--max-context") + 1], "102400")
+                self.assertIn("--max-memory", argv)
+                self.assertEqual(argv[argv.index("--kv-format") + 1], "bf16")
+                origins = [
+                    argv[index + 1]
+                    for index, item in enumerate(argv[:-1])
+                    if item == "--allowed-origin"
+                ]
+                self.assertEqual(origins, ["tauri://localhost", "*"])
+                self.assertIn("--no-webui", argv)
+                self.assertNotIn("--api-key", argv)
                 self.assertNotIn("start_new_session", environment)
                 self.assertFalse(
                     any("test-server-key" in argument for argument in argv)
                 )
-                self.assertEqual(served.api_key, "test-server-key")
+                self.assertEqual(environment["SPLASH_API_KEY"], "test-server-key")
                 self.assertEqual(json.loads(lock_path.read_text()), owner)
                 self.assertEqual(lock_path.stat().st_ino, original_inode)
                 with (runtime / "serve.lock").open("a+") as upgrade:
@@ -647,17 +655,20 @@ class LauncherTests(unittest.TestCase):
     def test_exec_keeps_installation_locked_until_every_server_exits(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            (root / "server").mkdir()
-            (root / "server/__init__.py").write_text("")
-            (root / "server/server.py").write_text(
+            (root / "engine").mkdir()
+            server = root / "engine/splash-server"
+            server.write_text(
+                "#!/usr/bin/env python3\n"
                 "import sys\nprint('ready', flush=True)\nsys.stdin.read()\n"
             )
+            server.chmod(0o755)
             runtime = root / "runtime"
             script = (
                 "import sys\nfrom pathlib import Path\nfrom install import launcher\n"
                 "launcher.ROOT = Path(sys.argv[1])\n"
                 "launcher.RUNTIME_DIR = launcher.ROOT / 'runtime'\n"
                 "launcher.paths.MODELS = launcher.ROOT / 'models'\n"
+                "launcher.paths.SERVER = launcher.ROOT / 'engine/splash-server'\n"
                 "launcher.paths.PYTHON = Path(sys.executable)\n"
                 "launcher._ensure_installed = lambda selection: None\n"
                 "launcher.main(['serve', '--model', 'test/model', '--port', sys.argv[2]])\n"
@@ -1117,7 +1128,7 @@ class LauncherTests(unittest.TestCase):
             root.assert_called_once_with(chosen.models_root, MODEL_ID, **options)
             # The server serves the assembly the selection link names.
             argv = execute.call_args.args[1]
-            self.assertEqual(server_arguments(argv)[0], str(chosen.link))
+            self.assertEqual(argv[argv.index("--model-dir") + 1], str(chosen.link))
 
             with (
                 mock.patch.object(
@@ -1200,8 +1211,8 @@ class LauncherTests(unittest.TestCase):
                 mock.patch.object(launcher.os, "execve") as execute,
             ):
                 launcher.main(["serve", "--model", MODEL_ID])
-            served = api.parse_args(server_arguments(execute.call_args.args[1]))
-            self.assertEqual(served.model_root, str(selection))
+            argv = execute.call_args.args[1]
+            self.assertEqual(argv[argv.index("--model-dir") + 1], str(selection))
 
     def test_serve_takes_the_stop_signals_and_holds_them_across_the_exec(self):
         # A non-interactive shell starts background jobs with SIGINT ignored.
@@ -1281,10 +1292,8 @@ class LauncherTests(unittest.TestCase):
                     )
                 self.assertEqual(programs[0].wait(timeout=5), -signal.SIGKILL)
 
-    def test_programs_take_a_stop_held_from_their_start(self):
+    def test_installer_takes_a_stop_held_from_its_start(self):
         home = self.enterContext(tempfile.TemporaryDirectory())
-        # Unstopped, each would go on to fail at its first step.
-        server = ["-m", "server.server", "model", "--model", MODEL_ID, "--port", "0"]
         installer = ["install/models.py", "--models", home, "--model", MODEL_ID]
         installer.append("prepare")
         environment = {
@@ -1293,23 +1302,17 @@ class LauncherTests(unittest.TestCase):
             "HF_HUB_OFFLINE": "1",
             "TRANSFORMERS_VERBOSITY": "error",
         }
-        for program, number, status in (
-            (server, signal.SIGINT, 0),
-            (server, signal.SIGTERM, 0),
-            (installer, signal.SIGINT, 130),
-        ):
-            with self.subTest(program=program[:2], signal=number.name):
-                result = subprocess.run(
-                    with_stop_held([sys.executable, *program], number),
-                    cwd=launcher.ROOT,
-                    env=environment,
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                )
-                self.assertEqual(
-                    (result.returncode, result.stdout, result.stderr), (status, "", "")
-                )
+        result = subprocess.run(
+            with_stop_held([sys.executable, *installer], signal.SIGINT),
+            cwd=launcher.ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr), (130, "", "")
+        )
 
     def test_relative_draft_directory_is_resolved_for_the_installer(self):
         with (

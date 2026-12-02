@@ -127,7 +127,7 @@ class ClientRequestTests(unittest.TestCase):
 
 
 # A request that fails after its stream began, as the OpenAI dialect's stream
-# writes it (server/dialects/openai.py).
+# writes it.
 FAILED_EVENT = {
     "error": {
         "message": "internal server error",

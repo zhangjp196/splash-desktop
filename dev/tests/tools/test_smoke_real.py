@@ -8,9 +8,6 @@ from types import SimpleNamespace
 from unittest import mock
 
 from dev.tests import smoke_real
-from server import chat_messages, chat_templates
-from server.errors import APIError
-
 VISION = ["text", "image", "pdf"]
 MEDIA_PARTS = {
     "image_url": "image",
@@ -42,11 +39,8 @@ def media(body):
 
 
 def refusal(modality, anthropic=False):
-    """The body the server answers media with when it serves without vision."""
-    try:
-        chat_messages._require_vision(modality, False)
-    except APIError as error:
-        message = error.message
+    """The body a text-only server answers media with."""
+    message = f"{modality} input is not supported: {smoke_real.VISION_UNAVAILABLE}"
     if anthropic:
         return {
             "type": "error",
@@ -148,8 +142,12 @@ class SmokeRealTests(unittest.TestCase):
             binary = Path("native build/splash")
             for absolute in (False, True):
                 with self.subTest(absolute=absolute):
+                    server_binary = Path("native build/splash-server")
                     arguments = SimpleNamespace(
                         model_root=model_root.resolve() if absolute else model_root,
+                        server_binary=(
+                            server_binary.resolve() if absolute else server_binary
+                        ),
                         binary=binary.resolve() if absolute else binary,
                         model="test-model",
                         max_context=None,
@@ -179,8 +177,13 @@ class SmokeRealTests(unittest.TestCase):
                                 popen.call_args.kwargs["cwd"], smoke_real.ROOT
                             )
                             self.assertEqual(
-                                command[1:4],
-                                ["-m", "server.server", str(model_root.resolve())],
+                                command[:4],
+                                [
+                                    str(server_binary.resolve()),
+                                    "serve",
+                                    "--model-dir",
+                                    str(model_root.resolve()),
+                                ],
                             )
                             self.assertEqual(
                                 command[command.index("--binary") + 1],
@@ -193,6 +196,7 @@ class SmokeRealTests(unittest.TestCase):
     def server_arguments():
         return SimpleNamespace(
             model_root=Path("/models/owner/model"),
+            server_binary=Path("/build/splash-server"),
             binary=Path("/build/splash"),
             model="test-model",
             max_context=None,
@@ -773,7 +777,7 @@ class SmokeRealTests(unittest.TestCase):
                         return 200, {"object": "response"}
                     if path == "/v1/messages":
                         if later_system == "unsupported":
-                            message = chat_templates.LATER_SYSTEM_UNSUPPORTED
+                            message = smoke_real.LATER_SYSTEM_UNSUPPORTED
                             return 400, {"type": "error", "error": {"message": message}}
                         return 200, {"type": "message", "content": [{"text": "PONG"}]}
                     return server(port, method, path, body)
@@ -1183,7 +1187,7 @@ class SmokeRealTests(unittest.TestCase):
                 with self.assertRaises(smoke_real.SmokeFailure):
                     run(answer)
 
-    def test_refusal_matches_the_server_messages(self):
+    def test_language_only_refusal_is_detected(self):
         for modality in ("image", "PDF"):
             for anthropic in (False, True):
                 document = refusal(modality, anthropic)
@@ -1193,14 +1197,6 @@ class SmokeRealTests(unittest.TestCase):
                 self.assertFalse(
                     smoke_real.language_only_refusal(200, document, modality)
                 )
-        self.assertIn(smoke_real.VISION_UNAVAILABLE, chat_messages.VISION_UNAVAILABLE)
-        self.assertIn(
-            smoke_real.LATER_SYSTEM_UNSUPPORTED, chat_templates.LATER_SYSTEM_UNSUPPORTED
-        )
-        self.assertEqual(
-            set(smoke_real.LATER_SYSTEM_IN_PLACE) | {"unsupported"},
-            {chat_templates.NATIVE, chat_templates.PATCHED, chat_templates.UNSUPPORTED},
-        )
 
     def test_chat_template_probe_and_in_place_rendering(self):
         def run(server):

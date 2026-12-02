@@ -15,7 +15,7 @@ from unittest import mock
 from dev.tests.installer_fixtures import http_error
 from install import hub
 from install import models as installer
-from server import serve_options
+from install import serve_options
 
 
 class InstallerTest(unittest.TestCase):

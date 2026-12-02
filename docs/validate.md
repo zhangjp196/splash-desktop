@@ -25,11 +25,10 @@ also fails when a workflow under `.github/workflows` names a Hugging Face token
 (`HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN` or a `secrets.HF_*` secret): CI installs
 public models alone and never receives one.
 
-The native tests are in `dev/tests/engine`; each Python test is in the
-directory of what it tests:
-`dev/tests/server`, `dev/tests/install` (launcher, client configuration and
-model installation) or `dev/tests/tools` (`dev/tools`, `dev/benchmarks`, the
-Makefiles and the real-model harnesses).
+The native tests are in `dev/tests/engine` and the Rust server tests are in
+`server-rs/tests`. Python tests cover `dev/tests/install` (launcher, client
+configuration and model installation) and `dev/tests/tools` (`dev/tools`,
+`dev/benchmarks`, the Makefiles and the real-model harnesses).
 
 The real-model targets run against an installation in this checkout's
 `install/models`: run `make install` with the same options first, or in the
@@ -253,7 +252,7 @@ gains a value renames without changing their code. So are the numbers of its
 lambdas' anonymous classes and its classes' names in the alias metadata, which
 the same change renames.
 
-Two pairs of constants in `runtime/engine/Protocol.hpp` and `server/protocol.py`
+Two pairs of constants in `runtime/engine/Protocol.hpp` and `server-rs/src/protocol/mod.rs`
 version what the server and the engine exchange. When the native wire layout
 changed since the last release, bump `kProtocolVersion` and `PROTOCOL_VERSION`
 together; each side refuses frames of another version. When a field of the

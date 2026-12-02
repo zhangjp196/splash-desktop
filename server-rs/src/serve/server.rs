@@ -1515,12 +1515,12 @@ fn decorate_status(
 
 fn web_asset(path: &str) -> Option<Response> {
     let (content_type, body): (&str, &[u8]) = match path.split('?').next()? {
-        "/" | "/chat.html" => ("text/html; charset=utf-8", include_bytes!("../../../server/chat.html")),
-        "/favicon.ico" => ("image/svg+xml", include_bytes!("../../../server/favicon.svg")),
-        "/chat-assets/github-11.12.0.min.css" => ("text/css", include_bytes!("../../../server/chat-assets/github-11.12.0.min.css")),
-        "/chat-assets/github-dark-11.12.0.min.css" => ("text/css", include_bytes!("../../../server/chat-assets/github-dark-11.12.0.min.css")),
-        "/chat-assets/markdown-it-15.0.2.min.js" => ("text/javascript", include_bytes!("../../../server/chat-assets/markdown-it-15.0.2.min.js")),
-        "/chat-assets/highlight-11.12.0.min.js" => ("text/javascript", include_bytes!("../../../server/chat-assets/highlight-11.12.0.min.js")),
+        "/" | "/chat.html" => ("text/html; charset=utf-8", include_bytes!("../assets/chat.html")),
+        "/favicon.ico" => ("image/svg+xml", include_bytes!("../assets/favicon.svg")),
+        "/chat-assets/github-11.12.0.min.css" => ("text/css", include_bytes!("../assets/chat-assets/github-11.12.0.min.css")),
+        "/chat-assets/github-dark-11.12.0.min.css" => ("text/css", include_bytes!("../assets/chat-assets/github-dark-11.12.0.min.css")),
+        "/chat-assets/markdown-it-15.0.2.min.js" => ("text/javascript", include_bytes!("../assets/chat-assets/markdown-it-15.0.2.min.js")),
+        "/chat-assets/highlight-11.12.0.min.js" => ("text/javascript", include_bytes!("../assets/chat-assets/highlight-11.12.0.min.js")),
         _ => return None,
     };
     Some(Response { status: 200, content_type, body: body.to_vec() })

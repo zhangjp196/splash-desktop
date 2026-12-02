@@ -77,10 +77,6 @@ copies the native engine from `build/`. The installed app serves Chat
 Completions on IPv4 loopback. Model downloads and assembly creation are
 still pending in Rust. See [the porting status](../server-rs/PORTING.md).
 
-The Python desktop is not a release target: it stays in the tree to keep the
-[legacy Python runtime](#legacy-python-desktop-runtime) buildable for parity
-checks.
-
 The app is called Splash Desktop: the bundle is `Splash Desktop.app`, the
 executable inside it is `SplashDesktop`, and the volume is
 `Splash Desktop <version>`. Its bundle identifier is still `ai.inco.splash`,
@@ -121,53 +117,13 @@ an archive before uploading it, serve `dist/` (`python3 -m http.server`) and
 run the installer with `SPLASH_BASE_URL` naming that server, `SPLASH_VERSION`
 and any `SPLASH_TOKEN`.
 
-## Legacy Python desktop runtime
+## Desktop behavior
 
-The Python server is superseded: it stays in the repository as the
-behavioral oracle the Rust port is checked against, and as the source of the
-old archive-driven distribution. It is not the desktop app's release path.
-The current desktop build is documented in [Desktop app](#desktop-app).
-
-`make package-python-dmg` packages the earlier self-contained
-`Splash-Desktop-<version>.dmg`: the native SwiftUI control panel (`macos/`)
-with the Python runtime archive embedded under `Contents/Resources/runtime`,
-so installing the app needs no other download and neither does first run
-(only the chosen model does):
-
-```sh
-make package RELEASE_VERSION=1.0.0
-make package-python-dmg RELEASE_VERSION=1.0.0     # needs the archive above
-```
-
-The app owns no model or engine code: it locates the embedded runtime,
-launches `install/launcher.py serve`, shows its log and a live panel of
-`/status` metrics (decode/prefill rates, request counts, Metal memory, caches
-and admission waits), and keeps a menu bar item to start and stop it. The
-window opens on the live panel, with control and the log behind it in the tab
-band under the header; the header itself carries only the state and the
-actions. Its thermal page holds the [heat-and-noise control](api.md#heat-and-noise) of
-the Mac itself rather than of a model, in three modes — Smart 1 and Smart 2,
-the app's own pacers that adapt the prefill duty each second from the fans,
-temperatures and macOS thermal pressure (Smart 1 stays quiet and efficient,
-Smart 2 favours performance), and System default, which leaves pacing to macOS.
-The old fixed ladder is gone from the app. The choice is remembered in
-`UserDefaults` (as the interface language is) and reaches a running engine at
-once through `POST /v1/thermal`. Beside it
-the page shows the fans and the CPU, GPU, IO and disk temperatures the engine
-reads. Its settings live in SQLite at
-`~/Library/Application Support/ai.inco.splash/settings.db` (one key/value row
-per setting, `SPLASH_SETTINGS_DB` points it elsewhere): the panel saves each
-edit after a short pause, the next launch opens on what the last one saved, and
-Restore Defaults returns the form to the values the first launch opened with
-(upstream model, port 8000, 8-bit KV, a 28 GiB memory ceiling, a 204800 token
-context, an 8-request admission limit, a 10 minute idle release (with a switch
-to keep the weights resident), a switch for responsive prefill (off), and the
-SSD cache off — turning it on gives it a 16 GiB quota and a 32 GiB a day write
-budget). A
-stored value the launcher would reject falls
-back to its first-launch default rather than starting a server that refuses to
-run. `swift run --selfcheck-settings` exercises the store and that round trip
-headlessly against a temporary database. The **Models** pane lists the saved
+The desktop app starts the bundled Rust service. Its settings are stored in
+SQLite at `~/Library/Application Support/ai.inco.splash/settings.db`;
+`SPLASH_SETTINGS_DB` selects another path. `swift run --selfcheck-settings`
+exercises the settings store headlessly against a temporary database. The
+**Models** pane lists the saved
 configurations and shows the one that is running above them: add, edit and
 switch between them, or aim one at a model folder on your disk. A
 configuration keeps what belongs to its model — the target, its files and
@@ -201,7 +157,7 @@ serve --help`; the API key reaches the server as `SPLASH_API_KEY`, from the
 Keychain, and nothing starts while the Keychain does not give it. It serves
 model files on this Mac the user adds with `splash serve --model NAME
 --model-dir PATH`, NAME being the file's or folder's name made a repository
-name, and at launch it runs `install/cached.py`. While a model runs, the Server
+name. While a model runs, the Server
 shows its context limit, from `/v1/models`, and its `/status`: requests,
 answering and prompt speed, time to first token, the tokens generated, read and
 taken from the cache, and the Metal memory it holds, with each request's line

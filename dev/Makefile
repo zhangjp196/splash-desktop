@@ -2,10 +2,13 @@
 DEV_STAMP = $(VENV)/.dev-requirements-installed
 RELEASE_VERSION ?= $(shell git describe --tags --always)
 
-.PHONY: package package-bottle package-check
-package: install-environment all
+.PHONY: package package-bottle package-check build-rust-server
+package: install-environment all build-rust-server
 	$(PYTHON) dev/tools/package.py --version "$(RELEASE_VERSION)" \
 		--macos-min "$(MACOS_MIN_VERSION)"
+
+build-rust-server:
+	cargo build --locked --release --manifest-path server-rs/Cargo.toml
 
 package-bottle:
 	$(PYTHON) dev/tools/package_brew.py build --version "$(RELEASE_VERSION)"
@@ -20,14 +23,6 @@ package-app: all
 	/bin/bash dev/tools/package_rust_dmg.sh "$(RELEASE_VERSION)" --app-only
 package-dmg: all
 	/bin/bash dev/tools/package_rust_dmg.sh "$(RELEASE_VERSION)"
-
-# The legacy Python desktop, kept to rebuild an earlier DMG while the Rust
-# app catches up. It is not the release path.
-.PHONY: package-python-app package-python-dmg
-package-python-app: package
-	$(PYTHON) dev/tools/package_dmg.py --version "$(RELEASE_VERSION)" --app-only
-package-python-dmg: package
-	$(PYTHON) dev/tools/package_dmg.py --version "$(RELEASE_VERSION)"
 
 # Uploads the built RELEASE_VERSION archive, its checksum, the tester installer
 # and the `latest` pointer to the private Hugging Face repo testers install
@@ -93,20 +88,19 @@ check-native-metal: platform-check $(TARGET) test-engine-metal
 check-native-build: platform-check $(TARGET) $(TEST_CONFIG_TARGETS) \
 	$(PRODUCTION_FLAG_TOOLS)
 
-# Every Python test, each in the directory of what it tests (dev/tests/server,
-# install or tools). Discovering dev/tests keeps this gate complete as tests
-# are added; discovered from the checkout root (-t .), a module has the package
-# name it is imported by, so none loads twice. The installer tests check
-# configurations with the engine.
+# Every Python test in dev/tests, discovered from the checkout root (-t .) so
+# each module keeps the package name it is imported by and loads only once. The
+# Python tests cover installer, client and release tooling; service coverage
+# lives in the Rust suite.
 test-python: install-development $(TARGET)
 	$(PYTHON) -m unittest discover -s dev/tests -t . -p '$(PYTHON_TEST_PATTERN)'
 
 check-python: install-development test-python
-	$(PYTHON) -m compileall -q server install/*.py \
+	$(PYTHON) -m compileall -q install/*.py \
 		dev/tools dev/tests dev/benchmarks
-	$(PYTHON) -m ruff check --config dev/ruff.toml server \
+	$(PYTHON) -m ruff check --config dev/ruff.toml \
 		install/*.py dev/tools dev/tests dev/benchmarks
-	$(PYTHON) -m ruff format --check --config dev/ruff.toml server \
+	$(PYTHON) -m ruff format --check --config dev/ruff.toml \
 		install/*.py dev/tools dev/tests dev/benchmarks
 
 # The Rust server's protocol, dialect, and end-to-end coverage runs without
@@ -131,7 +125,7 @@ test: test-engine test-python test-rust-server
 
 test-rust-server: check-rust-server
 
-test-http-real: preflight $(TARGET) verify-build-identity
+test-http-real: preflight $(TARGET) build-rust-server verify-build-identity
 	TRANSFORMERS_VERBOSITY=error $(PYTHON) dev/tests/smoke_real.py \
 		--model "$(MODEL)" --model-root "$(MODEL_ROOT)" $(HTTP_SMOKE_ARGS)
 
@@ -140,12 +134,12 @@ test-http-real: preflight $(TARGET) verify-build-identity
 agent-preflight: model-selection install-development
 	$(PYTHON) dev/tests/agent_real.py $(AGENT_ARGS) --preflight-only
 
-test-agent-real: preflight $(TARGET) agent-preflight verify-build-identity
+test-agent-real: preflight $(TARGET) build-rust-server agent-preflight verify-build-identity
 	TRANSFORMERS_VERBOSITY=error $(PYTHON) dev/tests/agent_real.py $(AGENT_ARGS)
 
 # The release path loads the model once for generic HTTP and all five official
 # clients. The individual targets remain useful while diagnosing one surface.
-test-release-real: preflight $(TARGET) agent-preflight verify-build-identity
+test-release-real: preflight $(TARGET) build-rust-server agent-preflight verify-build-identity
 	TRANSFORMERS_VERBOSITY=error $(PYTHON) dev/tests/agent_real.py $(AGENT_ARGS) \
 		--http-smoke
 

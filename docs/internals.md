@@ -1,15 +1,14 @@
 # Internals
 
-> **The Python server described here is legacy.** The shipped server is the
-> Rust port in `server-rs/`; this document stays the behavioral reference that
-> port follows, and the Python code stays as its oracle. Start with
-> [the porting status](../server-rs/PORTING.md) for what has moved.
+> The service is implemented in `server-rs/`. Some detailed behavioral notes
+> below describe the former Python server and may not yet match the Rust
+> implementation; consult [the porting status](../server-rs/PORTING.md) and
+> Rust sources for current behavior.
 
 ## Code and API boundaries
 
-- `server/`: OpenAI Chat/Completions/Responses, Anthropic Messages/count_tokens,
-  typed judgments, templates, streaming and input processing. No client-version
-  branches.
+- `server-rs/`: OpenAI Chat/Completions/Responses, Anthropic Messages,
+  typed judgments, templates, streaming and input processing.
 - `runtime/engine/`: scheduling, memory admission and reusable request state.
 - `runtime/model/`: target/draft execution and vision.
 - `runtime/ops/` and `runtime/metal/`: operators and Metal kernels.
@@ -18,33 +17,13 @@
 - `install/`: launcher, client configuration and model installation.
 - `dev/`: maintained tests, benchmarks and build/release tools.
 
-Within `server/`, `server.py` owns HTTP routing and startup,
-`connections.py` the HTTP ingress bounds and `errors.py` each API's error
-shape; `frontend.py` prepares
-requests and history; `backend.py` owns native request lifecycles. Each API
-has one module in `dialects/` for its routes' handlers, how its requests
-convert to Chat and its complete and streamed answers: `openai.py` for Chat
-and text completions, `anthropic.py` for Messages, and `responses.py` for
-Responses and the responses it stores, and `scoring.py` for /v1/judgments and
-/v1/systemone. `routing.py` names a POST route;
-`request_fields.py` reads the fields every generation API reads alike, and
-`chat_messages.py` normalizes the Chat messages every API's request reaches;
-no dialect imports another. `judgments.py`
-owns finite-choice prompts, validation and typed answer math. `output.py` parses
-generated text as it arrives, one parser serving streamed and complete
-responses alike, in the family's chat format (`chat_format.py`), and
-`constraints.py` compiles token constraints. Messages and
-Responses build streamed and complete responses from the same block sequence;
-the one difference is a call cut by the token limit or a stop sequence, which a
-complete Messages response leaves out. `make architecture-check` prevents lower
-layers from importing the HTTP entry module, and keeps one import style in
-`server/` and `install/`: a module imports its package's modules relatively.
-The server runs as `python -m server.server`; `install/launcher.py` and
-`install/models.py`, which run as scripts, import their siblings through a
-PEP 366 header. `serve_options.py` defines the options
-`splash serve` shares with the server once, each with its check, default,
-help and help group, and how the launcher passes it on; it imports only the
-standard library, since the launcher parses them before `.venv` exists.
+The Rust service starts in `server-rs/src/main.rs`. `src/http/` handles HTTP
+transport and security, `src/serve/` routes and prepares requests, and
+`src/engine/` communicates with the native engine. `src/templates/`,
+`src/chat_messages.rs`, `src/chat_format.rs`, `src/output/`, and
+`src/constraints/` handle templates, messages, formats and generation output.
+The Python launcher in `install/launcher.py` prepares an assembly and starts
+`splash-server`; `install/serve_options.py` defines launcher options.
 
 Flash-Next's two hyper-connection norm kernels, which split a mix's rows
 between them, must write the same bits, which only an uninstrumented run of
@@ -180,8 +159,8 @@ the Hub's listing too. The installer never rewrites upstream files.
 
 ## Weight loading
 
-Every start writes a model's target, draft and vision tensors into weight
-images in memory, in the layouts the kernels read: any vision tower in the
+On a cache miss, the runtime writes a model's target, draft and vision tensors
+into weight images in the layouts the kernels read: any vision tower in the
 BF16 layout of the vision operator, and the target, safetensors or GGUF, and
 the DFlash2 draft in the `MDGG0001` layout of the GGUF kernels ([MLX
 targets](models.md#mlx-targets)). Each source adapter is a loader, which validates the
@@ -223,8 +202,11 @@ of their bytes; the README beside it gives the procedure for an intended
 change.
 
 `WeightImages` (`WeightImages.hpp`) holds a model's images, each in a Metal
-buffer of its own that the weights are views of. Before any image is written,
-the factory (`ModelFactory.cpp`) constructs the vision tower's loader
+buffer of its own that the weights are views of. On a cache hit, the buffer
+wraps the prepared file mapping without a copy; on a miss, the writer fills a
+temporary mapped file that is atomically published after the image validates.
+Before loading any image, the factory (`ModelFactory.cpp`) constructs the
+vision tower's loader
 (`planVisionLoader`), the draft's and the target's, so every source's metadata
 is checked first. A writer writes every byte of its image, zeroing alignment
 and padding, as a new buffer's contents are undefined. Writers read their
@@ -232,12 +214,23 @@ sources uncached (`F_NOCACHE`), so the page cache keeps no second copy of the
 model, on a thread per core (`parallelFor`); a thread stages at most 4 MiB of a
 source at a time, and a GGUF image the rows of one repack, at most 32 MiB
 (`kGgufRepackStagingBytes`), for the `gguf_repack` kernel, which writes the
-planes into the image. Once an image is written, its writer checks that no
-source file it read was written since it was opened
+planes into the image. On a cache miss, once the writer fills an image, it
+checks that no source file it read was written since it was opened
 (`WeightSource::checkUnchanged`), so a source changed in place fails the load
-instead of mixing two versions. A start logs `Weights loaded in N s.`; loading
-reads the sources at about the speed of the disk that holds them
-([upstream loading](../dev/benchmarks/upstream-loading.md#loading-time)).
+instead of mixing two versions. Cache entries are keyed by the build identity,
+`ModelDescriptor::sourceIdentity` and the full image plan; a writer or layout
+change therefore prepares a new entry. Each `.md5` sidecar stores MD5s for
+16 MiB chunks, MD5s for groups of 64 chunks and a root MD5. A warm load checks
+the file's size, inode and modification/change times against that manifest; if
+they match, it skips reading the image for validation. If metadata changed, it
+checks the chunk MD5s and refreshes the manifest when the bytes still match.
+The default cache root is `~/Library/Caches/Splash/weight-images`, overridable
+with `SPLASH_WEIGHT_CACHE`. A hit maps the prepared image directly into Metal and avoids reading and
+repacking its source tensors. A start logs `Weights loaded in N s.`; the first
+cache fill also writes each image to disk and can take longer than an uncached
+start. The model settings page clears all entries. On idle release, cached
+images detach their Metal resources and retain the file mapping so restore can
+reattach them without running the writer again.
 
 At load time the engine validates the GGUF metadata, including the rotary
 embedding and norm epsilon the kernels assume (`rope.freq_base`,
@@ -1737,12 +1730,5 @@ attention weighs rows past a request's end by zero and a BF16 value is read as
 stored (0 × NaN is NaN). GPU faults and broken engine invariants stay fatal and
 still mark the runtime unhealthy.
 
-Request logs omit bodies; full crash traces require explicit
-`SPLASH_CRASH_TRACE=1` and can contain private conversation data. With it, a
-failed engine's last frames, at most 512 and 16 MiB, are written to
-`~/Library/Logs/Splash/crash/`, which keeps the newest four traces within
-64 MiB. A frame over 16 MiB, such as a request with large images, is kept only
-as a marker with its size and SHA-256 (`omitted_frames` counts them), and a
-trace missing engine input that way cannot be replayed.
-`python -m server.crash_trace <trace>`, run from the checkout root, replays a
-trace.
+Request logs omit bodies. The Rust service does not expose the removed Python
+server crash-trace replay command.

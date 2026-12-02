@@ -170,14 +170,14 @@ _install-environment:
 	mv "$$tmp" "$(VENV_STAMP)"; \
 	trap - EXIT INT TERM
 
-preflight: model-selection
+preflight: model-selection build-rust-server
 	@test -x $(PYTHON) || { \
 		echo "error: Splash is not installed; run 'make install MODEL=$(MODEL)' first" >&2; \
 		exit 1; \
 	}
 	@$(MODEL_INSTALL) verify
 	@$(PYTHON) -m pip check >/dev/null
-	@TRANSFORMERS_VERBOSITY=error $(PYTHON) -c 'import server.server'
+	@server-rs/target/release/splash-server --help >/dev/null
 
 $(BUILD):
 	mkdir -p $(BUILD)

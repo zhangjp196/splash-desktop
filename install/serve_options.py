@@ -1,8 +1,6 @@
-"""The options `splash serve` and the server share: each flag's check, help
-and default, and how the launcher passes a value on to the server.
+"""The `splash serve` options: validation, help, defaults and Rust CLI mapping.
 
-Standard library only, with the server modules that are too: the launcher
-parses these options before .venv exists.
+Standard library only so the launcher can validate before creating its venv.
 """
 
 import argparse
@@ -15,9 +13,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 
-from . import generation_options, images, origins
-from .http_security import validate_api_key
-from .protocol import MAX_THINKING_END_TOKENS, SAMPLING_FIELDS
+from . import origins
 
 REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 # The targets' native window, the most context without --max-context, and
@@ -74,6 +70,34 @@ DEFAULT_PREFILL_DUTY = THERMAL_POLICIES[DEFAULT_THERMAL_POLICY].prefill_duty
 # The port both commands serve on unless --port names another, or for the
 # launcher SPLASH_PORT does.
 DEFAULT_PORT = 8000
+MIN_PIXELS = 65_536
+MAX_PIXELS = 4_194_304
+MAX_THINKING_END_TOKENS = 64
+SAMPLING_FIELDS = (
+    "temperature",
+    "top_p",
+    "top_k",
+    "presence_penalty",
+    "frequency_penalty",
+    "repetition_penalty",
+    "min_p",
+)
+_MIN_FLOAT32_SUBNORMAL = float.fromhex("0x1p-149")
+_FLOAT32_MAX = float.fromhex("0x1.fffffep127")
+_SAMPLING_NUMBERS = {
+    "temperature": (lambda value: 0 <= value <= 2, "a number in [0, 2]"),
+    "top_p": (
+        lambda value: _MIN_FLOAT32_SUBNORMAL <= value <= 1,
+        "a number in (0, 1]",
+    ),
+    "presence_penalty": (lambda value: -2 <= value <= 2, "a number in [-2, 2]"),
+    "frequency_penalty": (lambda value: -2 <= value <= 2, "a number in [-2, 2]"),
+    "repetition_penalty": (
+        lambda value: _MIN_FLOAT32_SUBNORMAL <= value <= _FLOAT32_MAX,
+        "a positive number",
+    ),
+    "min_p": (lambda value: 0 <= value <= 1, "a number in [0, 1]"),
+}
 _SIZE_UNITS = {
     unit + suffix: 1024**power
     for power, unit in enumerate(("K", "M", "G"), 1)
@@ -407,9 +431,9 @@ def parse_max_image_pixels(value):
         pixels = int(value)
     except ValueError:
         pixels = 0
-    if not images.MIN_PIXELS <= pixels <= images.MAX_PIXELS:
+    if not MIN_PIXELS <= pixels <= MAX_PIXELS:
         raise argparse.ArgumentTypeError(
-            f"must be between {images.MIN_PIXELS} and {images.MAX_PIXELS} pixels"
+            f"must be between {MIN_PIXELS} and {MAX_PIXELS} pixels"
         )
     return pixels
 
@@ -428,10 +452,7 @@ def parse_served_model_name(value):
 
 
 def parse_sampling_default(value):
-    """A --sampling-default NAME=VALUE as (name, number), a number a request
-    may set (generation_options.sampling_refusal): `splash serve` refuses one
-    before it downloads anything. The app's Sampling defaults field takes the
-    same names and forms, and leaves the ranges to this check."""
+    """A --sampling-default NAME=VALUE accepted by the Rust request API."""
     name, separator, number = value.partition("=")
     if not separator or name not in SAMPLING_FIELDS:
         raise argparse.ArgumentTypeError(
@@ -443,7 +464,17 @@ def parse_sampling_default(value):
         raise argparse.ArgumentTypeError(
             f"{name} must be {'an integer' if name == 'top_k' else 'a number'}"
         ) from None
-    if (refusal := generation_options.sampling_refusal(name, parsed)) is not None:
+    refusal = None
+    if name == "top_k":
+        if isinstance(parsed, bool) or parsed < -1:
+            refusal = "top_k must be 0 or -1 (disabled) or a positive integer"
+    elif name not in _SAMPLING_NUMBERS:
+        refusal = f"{name} is not a sampling option"
+    else:
+        accepts, requirement = _SAMPLING_NUMBERS[name]
+        if not math.isfinite(parsed) or not accepts(parsed):
+            refusal = f"{name} must be {requirement}"
+    if refusal is not None:
         raise argparse.ArgumentTypeError(refusal)
     return name, parsed
 
@@ -466,10 +497,11 @@ def _origin_text(origin):
 
 
 def parse_api_key(value):
-    try:
-        return validate_api_key(value)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError(str(error)) from None
+    if not value or any(ord(char) <= 32 or ord(char) >= 127 for char in value):
+        raise argparse.ArgumentTypeError(
+            "API key must contain only visible ASCII characters"
+        )
+    return value
 
 
 def parse_reasoning_effort(value):
@@ -964,10 +996,10 @@ SERVE_OPTIONS = (
         "requests",
         dict(
             type=parse_max_image_pixels,
-            default=images.MAX_PIXELS,
+            default=MAX_PIXELS,
             metavar="PIXELS",
-            help=f"maximum resized pixels per image, {images.MIN_PIXELS}–"
-            f"{images.MAX_PIXELS} (default: {images.MAX_PIXELS}); bounds the "
+            help=f"maximum resized pixels per image, {MIN_PIXELS}–"
+            f"{MAX_PIXELS} (default: {MAX_PIXELS}); bounds the "
             "vision scratch one image needs",
         ),
     ),
@@ -1169,9 +1201,10 @@ def serve_argv(args):
         if option.options.get("action") == "store_true":
             argv.append(option.flag)
         elif option.options.get("action") == "append":
-            argv.extend(f"{option.flag}={option.text(item)}" for item in value)
+            for item in value:
+                argv.extend((option.flag, option.text(item)))
         else:
-            argv.append(f"{option.flag}={option.text(value)}")
+            argv.extend((option.flag, option.text(value)))
     return argv
 
 
