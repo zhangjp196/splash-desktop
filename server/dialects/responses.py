@@ -590,6 +590,7 @@ def complete(exchange, job):
         job,
         on_text=sequencer.text,
         on_tool_delta=sequencer.tool,
+        retain_text=False,
     )
     result = collected.result
     incomplete = result.reason == "length"
@@ -603,11 +604,8 @@ def complete(exchange, job):
         output,
         result=result,
     )
-    exchange.app.persist_response(job, response, output)
-    exchange.send_json(
-        200,
-        response,
-    )
+    response_json = exchange.app.persist_response(job, response, output)
+    exchange.send_json(200, response, encoded=response_json)
 
 
 def stream(exchange, job):
@@ -701,13 +699,14 @@ def stream(exchange, job):
                 arguments=item["arguments"],
             )
         elif block.kind == "reasoning":
-            part = {"type": "summary_text", "text": block.text}
+            text = item["summary"][0]["text"] if item["summary"] else ""
+            part = {"type": "summary_text", "text": text}
             send(
                 "response.reasoning_summary_text.done",
                 item_id=item["id"],
                 output_index=index,
                 summary_index=0,
-                text=block.text,
+                text=text,
             )
             payload = {
                 "item_id": item["id"],
@@ -738,7 +737,9 @@ def stream(exchange, job):
         send("response.output_item.done", output_index=index, item=item)
         output.append(item)
 
-    sequencer = BlockSequencer(open_item, item_delta, close_item)
+    sequencer = BlockSequencer(
+        open_item, item_delta, close_item, retain_closed_text=False
+    )
 
     def keepalive():
         begin()
@@ -764,6 +765,7 @@ def stream(exchange, job):
             on_text=sequencer.text,
             on_tool_delta=sequencer.tool,
             on_idle=keepalive,
+            retain_text=False,
             on_progress=lambda progress: send(
                 "response.in_progress",
                 response=responses_response(

@@ -10,7 +10,7 @@ import weakref
 from unittest import mock
 
 from dev.tests import server_fixtures as fixtures
-from server import frontend
+from server import frontend, json_codec
 from server.dialects import responses as responses_dialect
 from server.response_store import ResponseStore
 
@@ -51,6 +51,22 @@ class ResponseLifecycleTests(unittest.TestCase):
                 for _ in range(2):
                     harness.app.preparation_slots.release()
             self.assertTrue(all(call.result()[0] == 200 for call in calls))
+
+    def test_complete_response_reuses_serialized_store_bytes_for_send(self):
+        harness = fixtures.Harness(fixtures.FakeRuntime(fixtures.Plan([[1, 2, 3]])))
+        self.addCleanup(harness.close)
+        with mock.patch.object(
+            json_codec, "encode", wraps=json_codec.encode
+        ) as encode:
+            status, _, payload = harness.request(
+                "POST", "/v1/responses", fixtures.responses_body()
+            )
+
+        self.assertEqual(status, 200)
+        response = json.loads(payload)
+        record = harness.app.response_store.get(response["id"])
+        self.assertEqual(record.response_json, payload)
+        self.assertEqual(encode.call_count, 2)
 
     def test_response_lookup_does_not_decode_history(self):
         harness = self.harness()

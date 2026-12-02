@@ -194,7 +194,7 @@ public:
 private:
   void read() noexcept {
     try {
-      std::vector<uint8_t> buffer(64 * 1024);
+      constexpr size_t maxReadBytes = 64 * 1024;
       while (true) {
         size_t room = 0;
         {
@@ -217,12 +217,16 @@ private:
           return finish(EBADF);
         if (!descriptors[0].revents)
           continue;
-        // Only take() changes the room meanwhile, and only to more, so the
-        // queue never passes its bound.
-        const ssize_t count =
-            ::read(fd_, buffer.data(), std::min(buffer.size(), room));
+        // Read into the queued chunk to avoid copying every full read. Compact
+        // short reads so tiny fragments do not retain a full 64 KiB allocation.
+        std::vector<uint8_t> chunk(std::min(maxReadBytes, room));
+        const ssize_t count = ::read(fd_, chunk.data(), chunk.size());
         if (count > 0) {
-          std::vector<uint8_t> chunk(buffer.begin(), buffer.begin() + count);
+          const size_t bytesRead = static_cast<size_t>(count);
+          if (bytesRead < chunk.size()) {
+            std::vector<uint8_t> exact(chunk.begin(), chunk.begin() + count);
+            chunk = std::move(exact);
+          }
           {
             std::lock_guard lock(mutex_);
             queuedBytes_ += chunk.size();

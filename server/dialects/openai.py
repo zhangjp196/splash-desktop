@@ -267,6 +267,7 @@ def stream(exchange, job, stream_options, *, chat):
             on_text=lambda field, text: exchange.sse(chunk(payload(field, text))),
             on_tool_delta=lambda delta: exchange.sse(chunk({"tool_calls": [delta]})),
             on_idle=keepalive,
+            retain_text=False,
             on_progress=lambda progress: exchange.sse(
                 chunk(empty) | {"prompt_progress": progress}
             ),

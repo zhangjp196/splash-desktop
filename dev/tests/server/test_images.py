@@ -104,6 +104,33 @@ class InklingPrepareTest(unittest.TestCase):
         for value in values[3:6]:
             self.assertAlmostEqual(value, -1.0 - 2.0 / 255.0)
 
+    def test_vectorized_pixels_match_scalar_reference_bytes(self):
+        from PIL import Image
+
+        source = Image.new("RGBA", (41, 41))
+        source.putdata(
+            [
+                (
+                    (x * 17 + y * 11) % 256,
+                    (x * 3 + y * 7) % 256,
+                    (x * 19 + y * 23) % 256,
+                    (x * 13 + y * 5) % 256,
+                )
+                for y in range(41)
+                for x in range(41)
+            ]
+        )
+        buffer = io.BytesIO()
+        source.save(buffer, format="PNG")
+        prepared = images.prepare_inkling(buffer.getvalue())
+
+        # Captured from the scalar implementation; pins float32 normalization,
+        # alpha composition, tile order and padding byte-for-byte.
+        self.assertEqual(
+            hashlib.sha256(prepared.pixels).hexdigest(),
+            "1100bc15a821026b4a2872bc8397433f652f619903850364639279c6af81fce2",
+        )
+
     def test_transparency_composites_on_checkerboard(self):
         from PIL import Image
 
@@ -228,6 +255,49 @@ class PrepareTest(unittest.TestCase):
             (prepared.digest_lo, prepared.digest_hi),
             struct.unpack_from("<QQ", digest),
         )
+
+    def test_opaque_rgb_skips_conversion_and_keeps_resize_bytes(self):
+        from PIL import Image
+
+        source = Image.new("RGB", (400, 300), (12, 24, 48))
+        source.paste((220, 80, 30), (0, 0, 200, 150))
+        buffer = io.BytesIO()
+        source.save(buffer, format="PNG")
+        payload = buffer.getvalue()
+        height, width = images.smart_resize(300, 400, images.MAX_PIXELS)
+        with Image.open(io.BytesIO(payload)) as decoded:
+            expected = (
+                decoded.convert("RGB")
+                .resize((width, height), Image.Resampling.BICUBIC)
+                .tobytes()
+            )
+
+        with mock.patch.object(
+            Image.Image, "convert", side_effect=AssertionError("RGB conversion")
+        ):
+            prepared = images.prepare(payload, images.MAX_PIXELS)
+
+        self.assertEqual(
+            (prepared.grid_height, prepared.grid_width),
+            (height // 16, width // 16),
+        )
+        self.assertEqual(prepared.pixels, expected)
+
+    def test_rgb_transparency_metadata_still_composites_onto_white(self):
+        from PIL import Image
+
+        source = Image.new("RGB", (256, 256), (0, 0, 0))
+        source.paste((0, 255, 0), (0, 0, 256, 128))
+        buffer = io.BytesIO()
+        source.save(buffer, format="PNG", transparency=(0, 0, 0))
+        payload = buffer.getvalue()
+        with Image.open(io.BytesIO(payload)) as decoded:
+            self.assertEqual(decoded.mode, "RGB")
+            self.assertTrue(decoded.has_transparency_data)
+
+        prepared = images.prepare(payload, images.MAX_PIXELS)
+        expected = bytes((0, 255, 0)) * (256 * 128) + b"\xff" * (256 * 128 * 3)
+        self.assertEqual(prepared.pixels, expected)
 
     def test_digest_depends_on_content_not_encoding(self):
         red = images.prepare(png_bytes(64, 64), images.MAX_PIXELS)

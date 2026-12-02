@@ -77,6 +77,117 @@ class ClientRequestTests(unittest.TestCase):
         self.assertEqual(sum(summary["hist_ms_log2"]), 4)
         self.assertEqual(clients.gap_summary(chunks[:1], start)["n"], 0)
 
+    def test_serve1_records_sse_io_and_slow_client_gaps(self):
+        http_stream = {
+            "sse_write_frames": 4,
+            "sse_write_calls": 2,
+            "sse_write_bytes_attempted": 100,
+            "sse_write_failures": 0,
+            "sse_write_ms": 4.0,
+            "sse_write_max_ms": 2.0,
+            "event_queue_peak_events": 3,
+            "event_queue_peak_text_chars": 7,
+        }
+        request_bodies = []
+        metrics_texts = iter(
+            (
+                "splash_sse_frames_total 10\nsplash_sse_write_calls_total 5\n"
+                "splash_sse_bytes_attempted_total 1000\n"
+                "splash_sse_write_failures_total 0\n"
+                "splash_sse_write_seconds_sum 0.5\n",
+                "splash_sse_frames_total 16\nsplash_sse_write_calls_total 8\n"
+                "splash_sse_bytes_attempted_total 1090\n"
+                "splash_sse_write_failures_total 0\n"
+                "splash_sse_write_seconds_sum 0.512\n",
+            )
+        )
+
+        def answer(body):
+            request_bodies.append(json.loads(body))
+            return [
+                content_event("1"),
+                content_event("2"),
+                {
+                    "choices": [],
+                    "usage": {"prompt_tokens": 300, "completion_tokens": 2},
+                    "metrics": {"http_stream": http_stream},
+                },
+            ]
+
+        with tempfile.TemporaryDirectory() as directory, StreamingServer(
+            answer, metrics=lambda: next(metrics_texts)
+        ) as fake:
+            clients.run_serve1(
+                fake.port,
+                directory,
+                "slow",
+                samples=1,
+                settle=0,
+                sizes=(300,),
+                timeout=5,
+                output_tokens=2,
+                client_read_delay_ms=30,
+            )
+            events = [
+                json.loads(line)
+                for line in (Path(directory) / "slow.events.jsonl").read_text().splitlines()
+            ]
+            request = next(event for event in events if event["kind"] == "request")
+            summary = check.http_stream_summary(check.Run(Path(directory), "slow"))
+
+        self.assertEqual(request_bodies[0]["max_tokens"], 2)
+        self.assertEqual(request["client_read_delay_ms"], 30)
+        self.assertEqual(request["http_stream"], http_stream)
+        self.assertEqual(
+            request["http_stream_total"],
+            {
+                "frames": 6,
+                "write_calls": 3,
+                "bytes_attempted": 90,
+                "failures": 0,
+                "write_ms": 12.0,
+            },
+        )
+        self.assertGreaterEqual(request["gap"]["max_s"], 0.02)
+        self.assertEqual(summary["generation_frames"], 4)
+        self.assertEqual(summary["generation_write_calls"], 2)
+        self.assertEqual(summary["write_calls_per_frame"], 0.5)
+        self.assertEqual(summary["full_response"]["frames"], 6)
+        self.assertEqual(summary["full_response"]["write_calls"], 3)
+        self.assertEqual(summary["full_response"]["write_calls_per_frame"], 0.5)
+        self.assertEqual(
+            summary["full_response"]["write_ms_per_output_token"], 6.0
+        )
+        self.assertEqual(summary["peak_queue_events"], 3)
+        self.assertEqual(summary["peak_queue_text_chars"], 7)
+
+    def test_serve1_records_partial_stream_on_disconnect(self):
+        with tempfile.TemporaryDirectory() as directory, StreamingServer(
+            lambda body: [content_event("1"), CLOSE]
+        ) as fake:
+            with self.assertRaises(ConnectionError):
+                clients.run_serve1(
+                    fake.port,
+                    directory,
+                    "partial",
+                    samples=1,
+                    settle=0,
+                    sizes=(300,),
+                    timeout=5,
+                    output_tokens=2,
+                    client_read_delay_ms=0,
+                )
+            events = [
+                json.loads(line)
+                for line in (Path(directory) / "partial.events.jsonl").read_text().splitlines()
+            ]
+
+        failed = next(event for event in events if event["kind"] == "request_failed")
+        self.assertEqual(failed["chunks_received"], 1)
+        self.assertEqual(failed["gap"]["n"], 0)
+        self.assertIn("before its data: [DONE]", failed["error"])
+        self.assertIsNone(failed["http_stream_total"])
+
     def test_idle_ignores_restore_points_waiting_for_a_copy(self):
         idle = {
             "requests": {"submitted": 2, "completed": 2},
@@ -98,11 +209,12 @@ class ClientRequestTests(unittest.TestCase):
         statuses = iter({"n": i} for i in range(10))
 
         class FakeStream:
-            def __init__(self, port, body, timeout):
+            def __init__(self, port, body, timeout, read_delay_ms=0.0):
                 self.sent, self.chunks, self.error_body = 0.0, [0.5, 0.6, 0.7], ""
                 self.status = 500 if "Log s2048" in body else 200
                 self.ok = self.status == 200
                 self.usage = {"completion_tokens": 3, "prompt_tokens": 300}
+                self.metrics = {}
 
         def sampled(directory, label):
             return [
@@ -176,7 +288,7 @@ class StreamingServer:
     dropped(body) is true has its connection closed before any response;
     /status what status() returns, idle."""
 
-    def __init__(self, answer, status=dict, dropped=lambda body: False):
+    def __init__(self, answer, status=dict, dropped=lambda body: False, metrics=None):
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
@@ -186,10 +298,16 @@ class StreamingServer:
                 self.close_connection = True
 
             def do_GET(self):
-                models = {"data": [{"id": "m"}]}
-                document = models if self.path == "/v1/models" else status()
-                data = json.dumps(document).encode()
+                if self.path == "/metrics" and metrics is not None:
+                    data = metrics().encode()
+                    content_type = "text/plain; version=0.0.4"
+                else:
+                    models = {"data": [{"id": "m"}]}
+                    document = models if self.path == "/v1/models" else status()
+                    data = json.dumps(document).encode()
+                    content_type = "application/json"
                 self.send_response(200)
+                self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -1103,6 +1221,7 @@ class RunTests(unittest.TestCase):
             tree = Path(directory)
             (tree / "build").mkdir()
             (tree / "build" / "splash").write_bytes(b"splash")
+            run_serve1 = mock.Mock()
             with (
                 mock.patch.multiple(
                     run,
@@ -1117,7 +1236,7 @@ class RunTests(unittest.TestCase):
                         "thermal_state": "nominal",
                     },
                 ),
-                mock.patch.object(run.clients, "run_serve1"),
+                mock.patch.object(run.clients, "run_serve1", run_serve1),
             ):
                 code = run.main(
                     [
@@ -1135,6 +1254,10 @@ class RunTests(unittest.TestCase):
                         "5",
                         "--sizes",
                         "123,456",
+                        "--serve1-output-tokens",
+                        "8192",
+                        "--client-read-delay-ms",
+                        "25",
                         "--request-seconds",
                         "42",
                         "--no-language-only",
@@ -1148,7 +1271,12 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(meta["configuration"]["samples"], 5)
         self.assertEqual(meta["configuration"]["sizes"], [123, 456])
+        self.assertEqual(meta["configuration"]["serve1_output_tokens"], 8192)
+        self.assertEqual(meta["configuration"]["client_read_delay_ms"], 25.0)
         self.assertEqual(meta["configuration"]["request_seconds"], 42)
+        run_serve1.assert_called_once()
+        self.assertEqual(run_serve1.call_args.kwargs["output_tokens"], 8192)
+        self.assertEqual(run_serve1.call_args.kwargs["client_read_delay_ms"], 25.0)
         self.assertFalse(meta["configuration"]["language_only"])
         self.assertEqual(
             meta["configuration"]["churn_base"], clients.CHURN_DEFAULT_BASE

@@ -792,12 +792,16 @@ class BlockSequencer:
     """Output in order as blocks, one open at a time: the reasoning, each run
     of text, each tool call. A new kind or a tool header closes the open
     block. Messages and Responses render the same sequence, streamed or not;
-    each callback receives a block with its position."""
+    each callback receives a block with its position. Streams can clear closed
+    block text after the close callback has built its final item."""
 
-    def __init__(self, on_open=None, on_delta=None, on_close=None):
+    def __init__(
+        self, on_open=None, on_delta=None, on_close=None, *, retain_closed_text=True
+    ):
         self.on_open = on_open
         self.on_delta = on_delta
         self.on_close = on_close
+        self.retain_closed_text = retain_closed_text
         self.blocks = []
         self.open = None
 
@@ -820,6 +824,8 @@ class BlockSequencer:
         block.status = status
         if self.on_close is not None:
             self.on_close(len(self.blocks) - 1, block)
+        if not self.retain_closed_text:
+            block.parts.clear()
 
     def text(self, field, text):
         """Collected text, in field "reasoning_content" or "content"."""

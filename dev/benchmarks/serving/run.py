@@ -31,6 +31,11 @@ client's records:
   client for a client's own, else the refusal's kind);
 - LABEL.server.log (one per server: LABEL-nN for each concurrency of ttft).
 
+For a slow-reader probe, run `--scenario serve1` with
+`--serve1-output-tokens N --client-read-delay-ms MS`; the client waits after
+receiving each content event and records the resulting chunk gaps and server
+SSE/queue metrics.
+
 No output goes under ~/.cache/huggingface or an install/models directory,
 whatever symlinks lead there.
 """
@@ -528,6 +533,17 @@ def parse_args(argv=None):
         "--samples", type=int, default=3, help="serve1: requests per size"
     )
     parser.add_argument(
+        "--serve1-output-tokens",
+        type=int,
+        help="serve1: override its output cap to exercise longer streams",
+    )
+    parser.add_argument(
+        "--client-read-delay-ms",
+        type=float,
+        default=0.0,
+        help="serve1: wait after each content event to emulate a slow reader",
+    )
+    parser.add_argument(
         "--sizes",
         default=",".join(map(str, clients.SERVE1_SIZES)),
         help="serve1: prompt sizes in tokens; warm: the cached depths",
@@ -570,6 +586,14 @@ def parse_args(argv=None):
         args.environment[key] = int(value)
     args.levels = [int(x) for x in args.n.split(",")]
     args.size_list = [int(x) for x in args.sizes.split(",")]
+    if not 0 <= args.client_read_delay_ms < float("inf"):
+        parser.error("--client-read-delay-ms must be finite and non-negative")
+    if args.serve1_output_tokens is not None and args.serve1_output_tokens < 1:
+        parser.error("--serve1-output-tokens must be positive")
+    if args.scenario != "serve1" and (
+        args.client_read_delay_ms or args.serve1_output_tokens is not None
+    ):
+        parser.error("slow-reader options apply only to --scenario serve1")
     return args
 
 
@@ -647,6 +671,9 @@ def main(argv=None) -> int:
             "rounds": args.rounds,
             "samples": args.samples,
             "sizes": args.size_list,
+            "serve1_output_tokens": args.serve1_output_tokens
+            or clients.SERVE1_OUTPUT_TOKENS,
+            "client_read_delay_ms": args.client_read_delay_ms,
             "trial": args.trial,
             "gpu_idle_percent": args.gpu_idle_percent,
             "port": args.port,
@@ -761,6 +788,8 @@ def main(argv=None) -> int:
                         samples=args.samples,
                         sizes=args.size_list,
                         timeout=args.request_seconds,
+                        output_tokens=args.serve1_output_tokens,
+                        client_read_delay_ms=args.client_read_delay_ms,
                     )
                 else:
                     clients.run_warm(

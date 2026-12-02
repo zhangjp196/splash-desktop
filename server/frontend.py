@@ -1123,10 +1123,14 @@ class Frontend:
 
     def persist_response(self, job, response, output):
         if not job.response_store:
-            return
+            return None
         # The store encodes the history at once, so later changes to the
         # request's items or the output cannot reach it.
         history = [*job.response_history_items, *output]
-        if not self.response_store.put(response, history):
+        response_json = self.response_store.put_and_get_response_json(
+            response, history
+        )
+        if response_json is None:
             response["store"] = False
             job.response_store = False
+        return response_json

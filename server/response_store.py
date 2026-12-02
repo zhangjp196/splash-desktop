@@ -41,12 +41,21 @@ class ResponseStore:
                 self.hits += 1
         return record
 
-    def put(self, response, history_items):
+    def _put_record(self, response, history_items):
         record = StoredResponse(
             json_codec.encode(response), json_codec.encode(history_items)
         )
         with self.lock:
-            return self.records.put(response["id"], record, record.size)
+            kept = self.records.put(response["id"], record, record.size)
+        return record if kept else None
+
+    def put(self, response, history_items):
+        return self._put_record(response, history_items) is not None
+
+    def put_and_get_response_json(self, response, history_items):
+        """Store both views and return the stored response bytes when kept."""
+        record = self._put_record(response, history_items)
+        return None if record is None else record.response_json
 
     def delete(self, response_id):
         with self.lock:

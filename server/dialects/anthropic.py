@@ -700,7 +700,9 @@ def stream(exchange, job):
             )
         send("content_block_stop", {"index": index})
 
-    sequencer = BlockSequencer(open_block, block_delta, close_block)
+    sequencer = BlockSequencer(
+        open_block, block_delta, close_block, retain_closed_text=False
+    )
 
     def run():
         collected = exchange.collect(
@@ -709,6 +711,7 @@ def stream(exchange, job):
             on_text=sequencer.text,
             on_tool_delta=sequencer.tool,
             on_idle=keepalive,
+            retain_text=False,
             on_progress=lambda progress: send("ping", {"prompt_progress": progress}),
         )
         result = collected.result

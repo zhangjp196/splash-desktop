@@ -469,6 +469,104 @@ def first_token_waits(run: Run) -> list[tuple[dict, float]]:
     return waits
 
 
+def http_stream_summary(run: Run) -> dict | None:
+    """Aggregate per-request SSE writes and queue peaks for run notes.
+
+    The server's per-request snapshot is taken at the end of generation, before
+    dialect-specific terminal events, so these counts intentionally describe
+    the generation portion of each response.
+    """
+    records = [
+        event
+        for event in run.events
+        if isinstance(event.get("http_stream"), dict)
+    ]
+    if not records:
+        return None
+    snapshots = [event["http_stream"] for event in records]
+
+    def total(field):
+        return sum(
+            value
+            for snapshot in snapshots
+            if isinstance((value := snapshot.get(field)), (int, float))
+            and not isinstance(value, bool)
+        )
+
+    def peak(field):
+        return max(
+            (
+                value
+                for snapshot in snapshots
+                if isinstance((value := snapshot.get(field)), (int, float))
+                and not isinstance(value, bool)
+            ),
+            default=0,
+        )
+
+    frames = total("sse_write_frames")
+    writes = total("sse_write_calls")
+    output_tokens = sum(
+        value
+        for event in records
+        if isinstance((value := event.get("out")), (int, float))
+        and not isinstance(value, bool)
+    )
+    write_ms = total("sse_write_ms")
+    summary = {
+        "requests": len(records),
+        "generation_frames": int(frames),
+        "generation_write_calls": int(writes),
+        "write_calls_per_frame": round(writes / frames, 4) if frames else None,
+        "write_ms_per_output_token": round(write_ms / output_tokens, 4)
+        if output_tokens
+        else None,
+        "peak_queue_events": int(peak("event_queue_peak_events")),
+        "peak_queue_text_chars": int(peak("event_queue_peak_text_chars")),
+    }
+    full_records = [
+        event
+        for event in run.events
+        if isinstance(event.get("http_stream_total"), dict)
+    ]
+    if full_records:
+        full_snapshots = [event["http_stream_total"] for event in full_records]
+
+        def full_total(field):
+            return sum(
+                value
+                for snapshot in full_snapshots
+                if isinstance((value := snapshot.get(field)), (int, float))
+                and not isinstance(value, bool)
+            )
+
+        full_frames = full_total("frames")
+        full_writes = full_total("write_calls")
+        full_output_tokens = sum(
+            value
+            for event in full_records
+            if isinstance((value := event.get("out")), (int, float))
+            and not isinstance(value, bool)
+        )
+        full_write_ms = full_total("write_ms")
+        summary["full_response"] = {
+            "requests": len(full_records),
+            "frames": int(full_frames),
+            "write_calls": int(full_writes),
+            "bytes_attempted": int(full_total("bytes_attempted")),
+            "failures": int(full_total("failures")),
+            "write_calls_per_frame": round(full_writes / full_frames, 4)
+            if full_frames
+            else None,
+            "write_ms_per_output_token": round(
+                full_write_ms / full_output_tokens, 4
+            )
+            if full_output_tokens
+            else None,
+        }
+    return summary
+
+
 def check_run(
     run: Run,
     minutes: float | None = None,
@@ -484,6 +582,10 @@ def check_run(
         "failures": g8_failures(run),
         "notes": [f"not quiet: {reason}" for reason in not_quiet(run)],
     }
+    if (io_summary := http_stream_summary(run)) is not None:
+        result["notes"].append(
+            "HTTP stream I/O: " + json.dumps(io_summary, sort_keys=True)
+        )
     if run.meta.get("scenario", "churn") != "churn":
         return result
     failures, notes = result["failures"], result["notes"]

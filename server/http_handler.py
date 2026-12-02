@@ -30,6 +30,7 @@ from .errors import (
 )
 from .http_security import OriginRefused, authenticate, validate_headers
 from .images import MAX_ASPECT
+from .job import JobEventQueue
 from .latency import RequestLatency
 from .metrics import prometheus_metrics
 from .origins import ANY_ORIGIN
@@ -46,6 +47,10 @@ HTTP_UPLOAD_BYTES_PER_SECOND = 512 * 1024
 # client disconnect is noticed.
 CLIENT_DISCONNECT_POLL = 0.1
 SSE_KEEPALIVE_SECONDS = 2.0
+# Batch only events already in the job queue; never wait for more tokens to
+# fill a batch. These caps bound work and bytes between socket flushes.
+SSE_BATCH_MAX_EVENTS = 16
+SSE_BATCH_MAX_BYTES = 16 * 1024
 
 
 def _content_length(value):
@@ -126,6 +131,9 @@ class FrontendHandler(BaseHTTPRequestHandler):
         self._allow_origin = None
         self._unread_body = 0
         self._last_sse_write = time.monotonic()
+        self._sse_buffer = bytearray()
+        self._sse_buffer_frames = 0
+        self._sse_batching = False
         super().setup()
         self.connection.settimeout(HTTP_IO_TIMEOUT)
         # One poller for the connection's whole life: _client_disconnected
@@ -273,17 +281,18 @@ class FrontendHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
-    def _json(self, status, payload, retry_after=1):
-        try:
-            data = json_codec.encode(payload)
-        except json_codec.JSONEncodingError as error:
-            log_unexpected(error)
-            self._safe_error(
-                APIError(500, "internal server error", "internal_server_error"),
-                log=False,
-            )
-            return
-        self._send(status, data, "application/json", retry_after)
+    def _json(self, status, payload, retry_after=1, *, encoded=None):
+        if encoded is None:
+            try:
+                encoded = json_codec.encode(payload)
+            except json_codec.JSONEncodingError as error:
+                log_unexpected(error)
+                self._safe_error(
+                    APIError(500, "internal server error", "internal_server_error"),
+                    log=False,
+                )
+                return
+        self._send(status, encoded, "application/json", retry_after)
 
     def _log_api_error(self, code):
         path = "".join(char if char.isprintable() else "?" for char in self.route)
@@ -629,7 +638,7 @@ class FrontendHandler(BaseHTTPRequestHandler):
                     job,
                     request_id=next(self.app.ids),
                     seed=(job.seed + index) % (2**64),
-                    events=queue.Queue(),
+                    events=JobEventQueue(),
                     cache=CacheInfo(),
                     latency=None,
                     cache_salt=(
@@ -715,7 +724,7 @@ class FrontendHandler(BaseHTTPRequestHandler):
             pass
         return event[1]
 
-    def _next_event(self, job, on_idle=None):
+    def _next_event(self, job, on_idle=None, *, block=True):
         while True:
             if self._client_disconnected():
                 self.app.backend.cancel(job)
@@ -725,7 +734,15 @@ class FrontendHandler(BaseHTTPRequestHandler):
                 self.app.backend.cancel(job)
                 raise APIError(504, "request timed out", "request_timeout")
             try:
-                event = job.events.get(timeout=min(remaining, CLIENT_DISCONNECT_POLL))
+                if block:
+                    event = job.events.get(
+                        timeout=min(remaining, CLIENT_DISCONNECT_POLL)
+                    )
+                else:
+                    get_nowait = getattr(job.events, "get_nowait", None)
+                    if get_nowait is None:
+                        return None
+                    event = get_nowait()
             except queue.Empty:
                 event = None
             # A queued failure takes precedence over a keepalive: until headers
@@ -741,9 +758,13 @@ class FrontendHandler(BaseHTTPRequestHandler):
                 on_idle is not None
                 and time.monotonic() - self._last_sse_write >= SSE_KEEPALIVE_SECONDS
             ):
-                on_idle()
+                self._flush_sse_buffer()
+                if time.monotonic() - self._last_sse_write >= SSE_KEEPALIVE_SECONDS:
+                    on_idle()
             if event is not None:
                 return event
+            if not block:
+                return None
 
     def _client_disconnected(self):
         # A handler that never ran setup, as a test's bare instance, has no
@@ -792,6 +813,7 @@ class FrontendHandler(BaseHTTPRequestHandler):
         on_tool_delta=None,
         on_idle=None,
         on_progress=None,
+        retain_text=True,
     ):
         """Gather a generation until it is done. The callbacks receive the
         start, each piece of output, the idle waits and prompt progress:
@@ -812,6 +834,10 @@ class FrontendHandler(BaseHTTPRequestHandler):
             if job.tool_policy is not None or job.reasoning is not None
             else None
         )
+        # Streaming dialects already receive each output fragment through
+        # `on_text`; retain the joined text only for complete responses or
+        # when response-format validation needs it.
+        retain_text = retain_text or job.response_validator is not None
         reasoning, content, result = [], [], None
 
         def publish(events):
@@ -827,11 +853,12 @@ class FrontendHandler(BaseHTTPRequestHandler):
             if field == "content" and projector is not None:
                 publish(projector.put(text))
             else:
-                (reasoning if field == "reasoning_content" else content).append(text)
+                if retain_text:
+                    (reasoning if field == "reasoning_content" else content).append(text)
                 publish([(field, text)])
 
-        while result is None:
-            kind, value = self._next_event(job, on_idle)
+        def consume(kind, value):
+            nonlocal result
             if kind == "start" and on_start is not None:
                 on_start()
             elif kind == "text":
@@ -841,6 +868,22 @@ class FrontendHandler(BaseHTTPRequestHandler):
                 on_progress(value)
             elif kind == "done":
                 result = value
+
+        while result is None:
+            first = self._next_event(job, on_idle)
+            self._sse_batching = True
+            try:
+                consume(*first)
+                for _ in range(SSE_BATCH_MAX_EVENTS - 1):
+                    if result is not None:
+                        break
+                    event = self._next_event(job, on_idle, block=False)
+                    if event is None:
+                        break
+                    consume(*event)
+            finally:
+                self._sse_batching = False
+                self._flush_sse_buffer()
         for field, text in splitter.finish():
             append(field, text)
         cut_in_call = (
@@ -852,6 +895,14 @@ class FrontendHandler(BaseHTTPRequestHandler):
             "".join(content), job, result, projector, cut_in_call
         )
         publish(events)
+        # The final dialect chunks follow _collect(); global counters include
+        # those, while this per-request sample covers the streamed generation.
+        if (stream_latency := getattr(self, "_active_sse_latency", None)) is not None:
+            http_stream = stream_latency.sse_snapshot()
+            output_snapshot = getattr(job.events, "output_snapshot", None)
+            if output_snapshot is not None:
+                http_stream.update(output_snapshot())
+            result.metrics["http_stream"] = http_stream
         return Collected(
             "".join(reasoning),
             content_text,
@@ -918,8 +969,52 @@ class FrontendHandler(BaseHTTPRequestHandler):
         self._response_started = True
 
     def _write_sse(self, frame):
-        self.wfile.write(frame)
-        self.wfile.flush()
+        if getattr(self, "_sse_batching", False):
+            if not hasattr(self, "_sse_buffer"):
+                self._sse_buffer = bytearray()
+                self._sse_buffer_frames = 0
+            if len(frame) > SSE_BATCH_MAX_BYTES:
+                self._flush_sse_buffer()
+                self._write_sse_payload(frame, 1)
+                return
+            if (
+                self._sse_buffer
+                and len(self._sse_buffer) + len(frame) > SSE_BATCH_MAX_BYTES
+            ):
+                self._flush_sse_buffer()
+            self._sse_buffer.extend(frame)
+            self._sse_buffer_frames += 1
+            if len(self._sse_buffer) == SSE_BATCH_MAX_BYTES:
+                self._flush_sse_buffer()
+            return
+        self._write_sse_payload(frame, 1)
+
+    def _flush_sse_buffer(self):
+        buffer = getattr(self, "_sse_buffer", None)
+        if not buffer:
+            return
+        payload = bytes(buffer)
+        frames = self._sse_buffer_frames
+        buffer.clear()
+        self._sse_buffer_frames = 0
+        self._write_sse_payload(payload, frames)
+
+    def _write_sse_payload(self, payload, frames):
+        started = time.monotonic()
+        succeeded = False
+        try:
+            self.wfile.write(payload)
+            self.wfile.flush()
+            succeeded = True
+        finally:
+            latency = getattr(self, "_active_sse_latency", None)
+            if latency is not None:
+                latency.sse_write(
+                    time.monotonic() - started,
+                    len(payload),
+                    frames=frames,
+                    failed=not succeeded,
+                )
         self._last_sse_write = time.monotonic()
 
     def _sse(self, payload):
@@ -949,36 +1044,41 @@ class FrontendHandler(BaseHTTPRequestHandler):
         self._sse("[DONE]")
 
     def _guarded_stream(self, job, run, send_error):
+        previous_latency = getattr(self, "_active_sse_latency", None)
+        self._active_sse_latency = getattr(job, "latency", None)
         try:
-            run()
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
-            self.app.backend.cancel(job)
-        except APIError as error:
-            self.app.backend.cancel(job)
-            if not self._response_started:
-                raise
-            if error.status >= 500:
-                self._log_api_error(error.code)
             try:
-                send_error(error)
+                run()
             except (BrokenPipeError, ConnectionResetError, TimeoutError):
-                pass
-        except Exception as error:
-            self.app.backend.cancel(job)
-            if not self._response_started:
-                raise
-            log_unexpected(error)
-            try:
-                send_error(
-                    APIError(500, "internal server error", "internal_server_error")
-                )
-            except (BrokenPipeError, ConnectionResetError, TimeoutError):
-                pass
+                self.app.backend.cancel(job)
+            except APIError as error:
+                self.app.backend.cancel(job)
+                if not self._response_started:
+                    raise
+                if error.status >= 500:
+                    self._log_api_error(error.code)
+                try:
+                    send_error(error)
+                except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                    pass
+            except Exception as error:
+                self.app.backend.cancel(job)
+                if not self._response_started:
+                    raise
+                log_unexpected(error)
+                try:
+                    send_error(
+                        APIError(500, "internal server error", "internal_server_error")
+                    )
+                except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                    pass
+        finally:
+            self._active_sse_latency = previous_latency
 
     # The public surface a dialect's handlers use. Each wrapper calls its
     # private method by name, so a test's patch of that method still holds.
-    def send_json(self, status, payload, retry_after=1):
-        return self._json(status, payload, retry_after)
+    def send_json(self, status, payload, retry_after=1, *, encoded=None):
+        return self._json(status, payload, retry_after, encoded=encoded)
 
     def choice_jobs(self, job):
         return self._choice_jobs(job)

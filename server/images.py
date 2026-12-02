@@ -143,42 +143,45 @@ def prepare_inkling(payload: bytes, max_pixels: int = MAX_PIXELS) -> "PreparedIn
             padded_height = (height + 39) // 40 * 40
             if padded_width * padded_height > max_pixels:
                 raise ImageError("padded image exceeds the pixel limit")
+            import numpy as np
+
             rgba = decoded.convert("RGBA")
-            background = Image.new("RGB", (padded_width, padded_height))
-            px = background.load()
-            for y in range(padded_height):
-                for x in range(padded_width):
-                    value = 204 if ((x // 8 + y // 8) % 2 == 0) else 153
-                    px[x, y] = (value, value, value)
+            # Build the 8px checkerboard squares in NumPy instead of assigning
+            # every background pixel from Python.
+            block = np.empty((16, 16), dtype=np.uint8)
+            block[:8, :8] = 204
+            block[8:, 8:] = 204
+            block[:8, 8:] = 153
+            block[8:, :8] = 153
+            checker = np.tile(
+                block,
+                ((padded_height + 15) // 16, (padded_width + 15) // 16),
+            )[:padded_height, :padded_width]
+            background = Image.fromarray(checker).convert("RGB")
             background.paste(rgba, (0, 0), rgba.getchannel("A"))
-            # Padding is raw -1 before the 1/255 rescale and normalization.
-            raw = bytearray(padded_width * padded_height * 3)
+
+            # Each uint8 value maps to the same float32 as the scalar Python
+            # normalization. The array view, padding writes and tile reorder
+            # then run in native loops without per-pixel Python work.
             source = background.tobytes()
-            raw[:] = source
-            import array
-            values = array.array("f", ((channel / 255.0 - 0.5) / 0.5 for channel in raw))
-            for y in range(height):
-                for x in range(width, padded_width):
-                    start = (y * padded_width + x) * 3
-                    values[start : start + 3] = array.array("f", [(-1 / 255.0 - 0.5) / 0.5]) * 3
-            for y in range(height, padded_height):
-                start = y * padded_width * 3
-                values[start : start + padded_width * 3] = array.array("f", [(-1 / 255.0 - 0.5) / 0.5]) * (padded_width * 3)
+            lookup = np.fromiter(
+                ((channel / 255.0 - 0.5) / 0.5 for channel in range(256)),
+                dtype="<f4",
+                count=256,
+            )
+            values = lookup[np.frombuffer(source, dtype=np.uint8)].reshape(
+                padded_height, padded_width, 3
+            )
+            # Padding is raw -1 before the 1/255 rescale and normalization.
+            padding = np.float32((-1 / 255.0 - 0.5) / 0.5)
+            values[height:, :, :] = padding
+            values[:height, width:, :] = padding
             # Upstream emits [grid rows, grid columns, 40, 40, RGB].
-            if struct.pack("=I", 1) != struct.pack("<I", 1):
-                values.byteswap()
-            ordered = bytearray(len(values) * values.itemsize)
-            source = memoryview(values).cast("B")
-            destination = memoryview(ordered)
-            row_bytes = 40 * 3 * values.itemsize
-            offset = 0
-            for tile_y in range(padded_height // 40):
-                for tile_x in range(padded_width // 40):
-                    for row in range(40):
-                        start = ((tile_y * 40 + row) * padded_width + tile_x * 40) * 3 * values.itemsize
-                        destination[offset:offset + row_bytes] = source[start:start + row_bytes]
-                        offset += row_bytes
-            pixels = bytes(ordered)
+            pixels = (
+                values.reshape(padded_height // 40, 40, padded_width // 40, 40, 3)
+                .transpose(0, 2, 1, 3, 4)
+                .tobytes()
+            )
     except ImageError:
         raise
     except Exception as error:
@@ -229,7 +232,11 @@ def prepare(payload: bytes, max_pixels: int = MAX_PIXELS) -> PreparedImage:
                 pass  # A malformed tag leaves the stored orientation.
             if decoded.size != stored:
                 height, width = width, height
-            if decoded.has_transparency_data:
+            if decoded.mode == "RGB" and not decoded.has_transparency_data:
+                # Keep the decoded buffer: RGB conversion would copy every
+                # source pixel before either resizing it or exporting it.
+                image = decoded
+            elif decoded.has_transparency_data:
                 # Composite onto white as Qwen's preprocessing does: transparent
                 # pixels usually store black, which hides dark content.
                 rgba = decoded.convert("RGBA")

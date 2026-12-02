@@ -12,7 +12,8 @@ OpenAI API but different /status documents):
   with distinct ~300-token suffixes at the same instant, ROUNDS times
   (ttft.py, whose prompts these are). /status every 0.5 s.
 - serve1: one request at a time, cold prompts of about 300, 2K and 14K tokens:
-  time to first token and decode milliseconds per token.
+  time to first token, decode milliseconds per token, and whole-response SSE
+  counters from /metrics (including dialect terminal frames).
 - warm: a cached long prefix per depth, then short suffixes after it: the
   server's prompt time of each (the prefill-splits measurement's protocol).
   serve1 and warm record the /status each request waited idle for, and the
@@ -90,6 +91,59 @@ def get_json(port: int, path: str, timeout: float = 60):
     return json.loads(body)
 
 
+SSE_PROMETHEUS_METRICS = {
+    "frames": "splash_sse_frames_total",
+    "write_calls": "splash_sse_write_calls_total",
+    "bytes_attempted": "splash_sse_bytes_attempted_total",
+    "failures": "splash_sse_write_failures_total",
+    "write_seconds": "splash_sse_write_seconds_sum",
+}
+
+
+def sse_io_snapshot(port: int, timeout: float = 5) -> dict | None:
+    """Scrape cumulative SSE writes, including dialect terminal frames."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        connection.request("GET", "/metrics", headers=HEADERS)
+        response = connection.getresponse()
+        body = response.read()
+    except (OSError, http.client.HTTPException):
+        return None
+    finally:
+        connection.close()
+    if response.status != 200:
+        return None
+    values = {}
+    try:
+        for line in body.decode("utf-8").splitlines():
+            if not line or line.startswith("#"):
+                continue
+            name, separator, value = line.partition(" ")
+            if separator and name in SSE_PROMETHEUS_METRICS.values():
+                values[name] = float(value.split()[0])
+    except (IndexError, UnicodeDecodeError, ValueError):
+        return None
+    if not all(name in values for name in SSE_PROMETHEUS_METRICS.values()):
+        return None
+    return {key: values[name] for key, name in SSE_PROMETHEUS_METRICS.items()}
+
+
+def sse_io_delta(before: dict | None, after: dict | None) -> dict | None:
+    """The whole-response SSE write delta between two metrics scrapes."""
+    if before is None or after is None:
+        return None
+    delta = {key: after[key] - before[key] for key in SSE_PROMETHEUS_METRICS}
+    if any(not math.isfinite(value) or value < 0 for value in delta.values()):
+        return None
+    return {
+        "frames": int(delta["frames"]),
+        "write_calls": int(delta["write_calls"]),
+        "bytes_attempted": int(delta["bytes_attempted"]),
+        "failures": int(delta["failures"]),
+        "write_ms": round(delta["write_seconds"] * 1000, 6),
+    }
+
+
 def served_model(port: int) -> str:
     return get_json(port, "/v1/models")["data"][0]["id"]
 
@@ -129,7 +183,8 @@ class Stream:
     With a barrier the request is sent once every sender has connected, and
     its clock starts after the connection; without one, before it. A request
     still streaming `timeout` seconds after its send raises Deadline; the
-    socket's own timeout, as long, ends one the server went silent on. A
+    socket's own timeout, as long, ends one the server went silent on.
+    `read_delay_ms` paces content-event handling to probe a slow reader. A
     stream that ends before its `data: [DONE]` without an error event raises
     ConnectionError, as http.client does for a connection the server closed
     before its response."""
@@ -141,7 +196,11 @@ class Stream:
         timeout: float = REQUEST_SECONDS,
         barrier=None,
         chunks=None,
+        read_delay_ms: float = 0.0,
     ):
+        if not math.isfinite(read_delay_ms) or read_delay_ms < 0:
+            raise ValueError("read_delay_ms must be finite and non-negative")
+        self.read_delay_ms = read_delay_ms
         self.chunks: list[float] = [] if chunks is None else chunks
         self.text: list[str] = []
         self.usage: dict = {}
@@ -176,13 +235,23 @@ class Stream:
                     self.error_body = json.dumps(event["error"])[:200]
                 self.usage = event.get("usage") or self.usage
                 self.metrics = event.get("metrics") or self.metrics
+                has_content = False
                 for choice in event.get("choices", []):
                     piece = (choice.get("delta") or {}).get("content")
                     if piece:
+                        has_content = True
                         self.chunks.append(time.time())
                         self.text.append(piece)
+                if has_content and self.read_delay_ms:
+                    time.sleep(self.read_delay_ms / 1000)
             if not finished and not self.error_body:
                 raise ConnectionError("the stream ended before its data: [DONE]")
+        except Exception as error:
+            try:
+                error.stream_state = self
+            except (AttributeError, TypeError):
+                pass
+            raise
         finally:
             connection.close()
             self.ended = time.time()
@@ -382,6 +451,7 @@ def run_churn(
             start=round(stream.sent - recorder.start, 1),
             gap=gap_summary(stream.chunks, recorder.start),
             chunks_ms=[round((t - stream.sent) * 1000) for t in stream.chunks],
+            http_stream=http_stream_metrics(stream),
         )
         return "".join(stream.text)
 
@@ -636,6 +706,12 @@ def largest_claims(claims: list) -> dict | None:
     return {field: max(c.get(field, 0) for c in claims) for field in TTFT_CLAIMS}
 
 
+def http_stream_metrics(stream: Stream) -> dict | None:
+    """The server's per-request SSE writes and event-queue high-water marks."""
+    metrics = stream.metrics.get("http_stream")
+    return metrics if isinstance(metrics, dict) else None
+
+
 def ttft_request_record(stream: Stream, recorder: Recorder) -> dict:
     lat = stream.metrics.get("request_latency") or {}
     first = stream.first or stream.ended
@@ -653,6 +729,7 @@ def ttft_request_record(stream: Stream, recorder: Recorder) -> dict:
         "queue_ms": lat.get("queue_to_start_ms"),
         "start_to_first_ms": lat.get("start_to_first_token_ms"),
         "gap": gap_summary(stream.chunks, recorder.start),
+        "http_stream": http_stream_metrics(stream),
     }
 
 
@@ -819,13 +896,16 @@ def doc_words(tokens: int) -> int:
     return max(1, int((tokens - DOC_FRAME_TOKENS) / DOC_TOKENS_PER_WORD))
 
 
-def serve1_messages(size: int, sample: int) -> list[dict]:
+def serve1_messages(
+    size: int, sample: int, output_tokens: int | None = None
+) -> list[dict]:
     log = churn_doc(10**6 + size * 100 + sample, doc_words(size))
+    requested_output = CHURN_OUTPUT_TOKENS if output_tokens is None else output_tokens
     return [
         {
             "role": "user",
             "content": f"Log s{size}-{sample}:\n{log}\nIgnore the log. Write the numbers "
-            f"from 1 to {CHURN_OUTPUT_TOKENS}, one per line, nothing else.",
+            f"from 1 to {requested_output}, one per line, nothing else.",
         }
     ]
 
@@ -838,29 +918,66 @@ def run_serve1(
     settle: float = 2.0,
     sizes=SERVE1_SIZES,
     timeout: float = REQUEST_SECONDS,
+    output_tokens: int | None = None,
+    client_read_delay_ms: float = 0.0,
 ) -> None:
     """Each size's cold prompt `samples` times, one request at a time on an
     idle server: time to first token and decode milliseconds per token. The
-    /status each request waited idle for, and the one after the last, are
+    optional output cap and read delay exercise long output and slow readers.
+    The /status each request waited idle for, and the one after the last, are
     the run's samples. Each request may take `timeout` seconds (Stream)."""
+    if output_tokens is not None and output_tokens < 1:
+        raise ValueError("output_tokens must be positive")
+    if not math.isfinite(client_read_delay_ms) or client_read_delay_ms < 0:
+        raise ValueError("client_read_delay_ms must be finite and non-negative")
     model = served_model(port)
     recorder = Recorder(directory, label)
+    max_tokens = SERVE1_OUTPUT_TOKENS if output_tokens is None else output_tokens
     try:
         for sample in range(samples):
             for size in sizes:
                 recorder.sample(wait_idle(port, settle))
+                sse_before = sse_io_snapshot(port)
                 body = json.dumps(
                     {
                         "model": model,
-                        "messages": serve1_messages(size, sample),
-                        "max_tokens": SERVE1_OUTPUT_TOKENS,
+                        "messages": serve1_messages(size, sample, output_tokens),
+                        "max_tokens": max_tokens,
                         "temperature": 0,
                         "stream": True,
                         "stream_options": {"include_usage": True},
                         "chat_template_kwargs": {"enable_thinking": False},
                     }
                 )
-                stream = Stream(port, body, timeout)
+                try:
+                    stream = Stream(
+                        port,
+                        body,
+                        timeout,
+                        read_delay_ms=client_read_delay_ms,
+                    )
+                except Exception as error:
+                    partial = getattr(error, "stream_state", None)
+                    sse_after = sse_io_snapshot(port)
+                    chunks = partial.chunks if partial is not None else []
+                    usage = partial.usage if partial is not None else {}
+                    recorder.emit(
+                        "request_failed",
+                        size=size,
+                        sample=sample,
+                        error=f"{type(error).__name__}: {error}"[:500],
+                        chunks_received=len(chunks),
+                        prompt=usage.get("prompt_tokens"),
+                        out=usage.get("completion_tokens"),
+                        gap=gap_summary(chunks, recorder.start),
+                        http_stream=http_stream_metrics(partial)
+                        if partial is not None
+                        else None,
+                        http_stream_total=sse_io_delta(sse_before, sse_after),
+                        client_read_delay_ms=client_read_delay_ms,
+                    )
+                    raise
+                sse_after = sse_io_snapshot(port)
                 if not stream.ok or not stream.chunks:
                     raise RequestFailed(
                         f"serve1 {size}: {stream.status} {stream.error_body}"
@@ -880,6 +997,10 @@ def run_serve1(
                     prompt=stream.usage.get("prompt_tokens"),
                     cached=dig(stream.usage, "prompt_tokens_details.cached_tokens"),
                     out=out,
+                    gap=gap_summary(stream.chunks, recorder.start),
+                    http_stream=http_stream_metrics(stream),
+                    http_stream_total=sse_io_delta(sse_before, sse_after),
+                    client_read_delay_ms=client_read_delay_ms,
                 )
         recorder.sample(wait_idle(port, 0))
         recorder.emit("end")
@@ -965,6 +1086,8 @@ def run_warm(
                     ),
                     prompt=stream.usage.get("prompt_tokens"),
                     cached=dig(stream.usage, "prompt_tokens_details.cached_tokens"),
+                    out=stream.usage.get("completion_tokens"),
+                    http_stream=http_stream_metrics(stream),
                 )
         recorder.sample(wait_idle(port, 0))
         recorder.emit("end")

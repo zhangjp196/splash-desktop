@@ -5,6 +5,9 @@ a stop sequence may still change, and reports what is decided through one
 callback, so a stream or a collector receives output as it is generated.
 """
 
+from array import array
+from io import StringIO
+
 from tokenizers.decoders import DecodeStream
 
 from .output import StopSearch
@@ -23,18 +26,22 @@ class CallbackStreamer:
         }
         # The tokens of the run since the last visible tag, and the text the
         # stream decoded of them.
-        self.run = []
-        self.run_text = ""
+        self.run = array("I")
+        self.run_text = StringIO()
+        self.run_text_chars = 0
         self.decode_stream = DecodeStream(skip_special_tokens=True)
-        self.token_ids = []
-        self.emitted = []
+        # Unsigned 32-bit IDs use much less space than one Python int per token.
+        self.token_ids = array("I")
+        self.emitted = StringIO()
+        self.emitted_chars = 0
         self.pending_text = ""
         self.stop_sequence = None
 
     def _send(self, text):
         if text:
             self.callback(text)
-            self.emitted.append(text)
+            self.emitted.write(text)
+            self.emitted_chars += len(text)
 
     def _emit(self, text):
         if not text or self.stop_sequence is not None:
@@ -85,35 +92,67 @@ class CallbackStreamer:
                 continue
             if text:
                 if self.visible:
-                    self.run_text += text
+                    self.run_text.write(text)
+                    self.run_text_chars += len(text)
                 self._emit(text)
                 if self.stop_sequence is not None:
                     break
+
+    @staticmethod
+    def _prefix_matches(stream, length, text):
+        """Whether a retained text stream equals text's prefix, in bounded
+        chunks so checking a long output does not make another long copy."""
+        stream.seek(0)
+        offset = 0
+        while offset < length:
+            chunk = stream.read(min(4096, length - offset))
+            if not chunk or text[offset : offset + len(chunk)] != chunk:
+                return False
+            offset += len(chunk)
+        return offset == length
 
     def _end_run(self):
         """Finish the run before a visible tag as _decode decodes it, and
         start a new stream for the run after it."""
         decoded = self._decode_run(self.run)
-        if not decoded.startswith(self.run_text):
+        if not self._prefix_matches(self.run_text, self.run_text_chars, decoded):
             raise RuntimeError("incremental tokenizer output diverged")
-        self._emit(decoded[len(self.run_text) :])
-        self.run, self.run_text = [], ""
+        self._emit(decoded[self.run_text_chars :])
+        self.run = array("I")
+        self.run_text = StringIO()
+        self.run_text_chars = 0
         self.decode_stream = DecodeStream(skip_special_tokens=True)
 
     def end(self):
         if self.stop_sequence is not None:
+            self.pending_text = ""
+            self.emitted = StringIO()
+            self.emitted_chars = 0
+            self.run = array("I")
+            self.run_text = StringIO()
+            self.run_text_chars = 0
             return
         decoded = self._decode(self.token_ids)
-        handled = "".join(self.emitted) + self.pending_text
-        if not decoded.startswith(handled):
+        if not self._prefix_matches(self.emitted, self.emitted_chars, decoded):
             raise RuntimeError("incremental tokenizer output diverged")
+        if (
+            decoded[self.emitted_chars : self.emitted_chars + len(self.pending_text)]
+            != self.pending_text
+        ):
+            raise RuntimeError("incremental tokenizer output diverged")
+        handled = self.emitted_chars + len(self.pending_text)
         # Bytes of a multi-byte character the output ends inside decode to
         # U+FFFD; DecodeStream held them back for the rest. Drop the trailing
         # U+FFFD, as vLLM's detokenizer does; one that text follows stays.
-        self._emit(decoded[len(handled) :].rstrip("\ufffd"))
+        self._emit(decoded[handled:].rstrip("\ufffd"))
         if self.stop_sequence is None:
             self._send(self.pending_text)
             self.pending_text = ""
+        self.emitted = StringIO()
+        self.emitted_chars = 0
+        self.run = array("I")
+        self.run_text = StringIO()
+        self.run_text_chars = 0
 
     def _decode(self, token_ids):
         """The text of token_ids, each visible tag as its text between the

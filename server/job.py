@@ -19,6 +19,42 @@ from .metrics import metrics_dict
 from .tool_schema import ToolPolicy
 
 
+class JobEventQueue(queue.Queue):
+    """A job's events, with low-cost high-water marks for queued output."""
+
+    def __init__(self):
+        super().__init__()
+        self._peak_events = 0
+        self._pending_text_chars = 0
+        self._peak_text_chars = 0
+
+    def _put(self, item):
+        super()._put(item)
+        if isinstance(item, tuple) and len(item) >= 2 and item[0] == "text":
+            text = item[1]
+            if isinstance(text, str):
+                self._pending_text_chars += len(text)
+                self._peak_text_chars = max(
+                    self._peak_text_chars, self._pending_text_chars
+                )
+        self._peak_events = max(self._peak_events, self._qsize())
+
+    def _get(self):
+        item = super()._get()
+        if isinstance(item, tuple) and len(item) >= 2 and item[0] == "text":
+            text = item[1]
+            if isinstance(text, str):
+                self._pending_text_chars -= len(text)
+        return item
+
+    def output_snapshot(self):
+        with self.mutex:
+            return {
+                "event_queue_peak_events": self._peak_events,
+                "event_queue_peak_text_chars": self._peak_text_chars,
+            }
+
+
 @dataclass(frozen=True)
 class CacheInfo:
     status: str = "unknown"
@@ -108,7 +144,7 @@ class Job:
     thinking_token_budget: int | None = None
     thinking_display: str = "summarized"
     reasoning_tokens: int = 0
-    events: queue.Queue = field(default_factory=queue.Queue)
+    events: JobEventQueue = field(default_factory=JobEventQueue)
     cancelled: threading.Event = field(default_factory=threading.Event)
     tool_policy: ToolPolicy | None = None
     response_validator: object | None = None

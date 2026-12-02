@@ -344,6 +344,14 @@ schema, and the client times what a user sees.
 | `serve1` | one request at a time on an idle server, cold prompts of about `--sizes` tokens (300, 2K and 14K): time to first token and decode milliseconds per token; the `/status` each request waited idle for, and one after the last |
 | `warm` | per cached depth of `--sizes`, a fresh cold prefix, then 2 discarded and 8 measured ~300-token suffixes after it: the server's prompt time of each (`--trial` picks the texts, the same for every tree); `/status` as `serve1` |
 
+For a slow-reader probe, `serve1` accepts `--serve1-output-tokens N` and
+`--client-read-delay-ms MS`; the client pauses after each content event. The
+request record includes client chunk gaps, per-request generation queue peaks,
+and a before/after `/metrics` delta for the whole response, including terminal
+SSE frames. If the stream ends early, `serve1` records the chunks received,
+gaps and available post-failure counters in a `request_failed` event before the
+run fails.
+
 Every request timestamps each content chunk of its stream; its gaps are the
 intervals between consecutive chunks after the first. Each request may take
 `--request-seconds` from its send (by default twice the longest request

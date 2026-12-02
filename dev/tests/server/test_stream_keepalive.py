@@ -23,6 +23,44 @@ from server.dialects import responses
 
 
 class StreamKeepaliveTests(HarnessTestCase):
+    def test_stream_collection_releases_unvalidated_text(self):
+        for validator, expected_content in ((None, ""), (mock.Mock(), '{"ok":true}')):
+            with self.subTest(validated=validator is not None):
+                handler = object.__new__(handler_api.FrontendHandler)
+                handler._flush_sse_buffer = lambda: None
+                text = '{"ok":true}'
+                events = [
+                    ("text", text),
+                    ("done", backend_api.NativeResult("stop", 1, 1, 1, 1, 1)),
+                ]
+
+                def next_event(_job, _on_idle=None, block=True):
+                    return events.pop(0) if events else None
+
+                handler._next_event = next_event
+                job = SimpleNamespace(
+                    thinking=False,
+                    may_call_tools=False,
+                    chat_format=None,
+                    tool_policy=None,
+                    reasoning=None,
+                    response_validator=validator,
+                    public_id="stream",
+                    events=SimpleNamespace(),
+                )
+                sent = []
+                collected = handler._collect(
+                    job,
+                    on_text=lambda field, value: sent.append((field, value)),
+                    retain_text=False,
+                )
+
+                self.assertEqual(sent, [("content", text)])
+                self.assertEqual(collected.content, expected_content)
+                self.assertEqual(collected.reasoning, "")
+                if validator is not None:
+                    validator.validate.assert_called_once_with({"ok": True})
+
     def test_stream_sends_keepalive_while_native_is_idle(self):
         plan = Plan([[4]], block=True)
         harness = self.harness(FakeRuntime(plan))
