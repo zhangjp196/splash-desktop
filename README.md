@@ -97,6 +97,12 @@ Apple M3 or newer, macOS 26.4 or later. The 4-bit examples need at least
 [smaller GGUF variants](#models).
 [App and disk image details](docs/package.md#desktop-app)
 
+The desktop app launches the Rust server (`server-rs/`) beside the native
+engine; the `.dmg` carries both and needs no Python runtime. The earlier
+Python server (`server/`) stays in the tree only as the compatibility oracle
+the port is checked against: it is no longer shipped, and its Python runtime
+distribution is legacy ([rebuilding it](docs/package.md#legacy-python-desktop-runtime)).
+
 ## Command line
 
 To run the engine from the terminal, install it with

@@ -14,11 +14,19 @@ package-bottle:
 package-check:
 	$(PYTHON) dev/tools/package_brew.py check --version "$(RELEASE_VERSION)"
 
-# The Python runtime is the desktop app's only release path.
+# The desktop app ships the Rust server and the native engine.
 .PHONY: package-app package-dmg
-package-app: package
+package-app: all
+	/bin/bash dev/tools/package_rust_dmg.sh "$(RELEASE_VERSION)" --app-only
+package-dmg: all
+	/bin/bash dev/tools/package_rust_dmg.sh "$(RELEASE_VERSION)"
+
+# The legacy Python desktop, kept to rebuild an earlier DMG while the Rust
+# app catches up. It is not the release path.
+.PHONY: package-python-app package-python-dmg
+package-python-app: package
 	$(PYTHON) dev/tools/package_dmg.py --version "$(RELEASE_VERSION)" --app-only
-package-dmg: package
+package-python-dmg: package
 	$(PYTHON) dev/tools/package_dmg.py --version "$(RELEASE_VERSION)"
 
 # Uploads the built RELEASE_VERSION archive, its checksum, the tester installer
@@ -47,8 +55,8 @@ HTTP_SMOKE_ARGS ?=
 
 .PHONY: agent-preflight architecture-check check check-source \
 	check-native-engine check-native-cpu check-native-metal check-native-build \
-	check-python \
-	install-development _install-development release-check test \
+	check-python check-rust-server \
+	install-development _install-development release-check test test-rust-server \
 	test-agent-real test-http-real test-performance-real test-pressure-real \
 	test-release-real test-python test-real verify-models \
 	test-engine test-engine-cpu test-engine-metal test-sanitizers
@@ -101,12 +109,17 @@ check-python: install-development test-python
 	$(PYTHON) -m ruff format --check --config dev/ruff.toml server \
 		install/*.py dev/tools dev/tests dev/benchmarks
 
+# The Rust server's protocol, dialect, and end-to-end coverage runs without
+# preparing the Python environment or installing Python test dependencies.
+check-rust-server:
+	cargo test --locked --manifest-path server-rs/Cargo.toml
+
 # It parses the server's sources, which need the development environment's
 # Python (3.12-3.14).
 architecture-check: install-environment
 	$(PYTHON) dev/tools/check_architecture.py
 
-check: check-source check-native-engine check-python
+check: check-source check-native-engine check-python check-rust-server
 
 check-source: architecture-check
 	$(PYTHON) dev/tools/check_history.py
@@ -114,7 +127,9 @@ check-source: architecture-check
 	@empty_tree=$$(git hash-object -t tree /dev/null); \
 		git diff --check $$empty_tree HEAD
 
-test: test-engine test-python
+test: test-engine test-python test-rust-server
+
+test-rust-server: check-rust-server
 
 test-http-real: preflight $(TARGET) verify-build-identity
 	TRANSFORMERS_VERBOSITY=error $(PYTHON) dev/tests/smoke_real.py \

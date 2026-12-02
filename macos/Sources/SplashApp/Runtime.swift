@@ -1,8 +1,9 @@
 import Foundation
 
-/// The Python server runtime embedded under Contents/Resources/runtime.
+/// The Rust server and native engine embedded under Contents/Resources/runtime.
 enum Runtime {
-    /// `SPLASH_RUNTIME_DIR` overrides the embedded runtime for development.
+    /// `SPLASH_RUNTIME_DIR` overrides the embedded runtime, for development
+    /// against a source checkout or another build.
     static var root: URL? {
         let environment = ProcessInfo.processInfo.environment["SPLASH_RUNTIME_DIR"]
         let candidates = [environment.map { URL(fileURLWithPath: $0, isDirectory: true) },
@@ -17,19 +18,23 @@ enum Runtime {
     }
 
     private static func isRuntime(_ directory: URL) -> Bool {
-        FileManager.default.fileExists(
-            atPath: directory.appendingPathComponent("install/launcher.py").path
-        ) && FileManager.default.isExecutableFile(
-            atPath: directory.appendingPathComponent("python/bin/python3").path
-        )
+        let server = directory.appendingPathComponent("engine/splash-server")
+        return FileManager.default.isExecutableFile(atPath: server.path)
     }
 
-    static var python: URL? {
-        root?.appendingPathComponent("python/bin/python3")
+    static var server: URL? {
+        root?.appendingPathComponent("engine/splash-server")
     }
 
-    static var launcher: URL? {
-        root?.appendingPathComponent("install/launcher.py")
+    /// An optional PDFium dylib can be bundled beside the engine or supplied
+    /// by the launcher environment. The Rust server passes this setting on to
+    /// its isolated document worker.
+    static var pdfiumLibrary: URL? {
+        let environment = ProcessInfo.processInfo.environment["SPLASH_PDFIUM_PATH"]
+        let candidates = [environment.map { URL(fileURLWithPath: $0) },
+                          root?.appendingPathComponent("engine/libpdfium.dylib")]
+            .compactMap { $0 }
+        return candidates.first(where: { FileManager.default.isReadableFile(atPath: $0.path) })
     }
 
     /// The models bundled for the picker, from `suggested-models.tsv`: one row
@@ -37,8 +42,13 @@ enum Runtime {
     /// its download size and a few words for choosing it.
     static var catalog: [SuggestedModel] {
         guard let root else { return [] }
-        let file = root.appendingPathComponent("install/suggested-models.tsv")
-        guard let text = try? String(contentsOf: file, encoding: .utf8) else { return [] }
+        // The Rust runtime keeps the table at the runtime root; the legacy
+        // Python runtime kept it under `install/`.
+        let candidates = [root.appendingPathComponent("install/suggested-models.tsv"),
+                          root.appendingPathComponent("suggested-models.tsv")]
+        guard let file = candidates.first(where: {
+            FileManager.default.fileExists(atPath: $0.path)
+        }), let text = try? String(contentsOf: file, encoding: .utf8) else { return [] }
         var seen = Set<String>()
         var models: [SuggestedModel] = []
         for line in text.split(separator: "\n") {

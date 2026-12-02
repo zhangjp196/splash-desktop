@@ -7,14 +7,16 @@ make install test-real test-http-real MODEL=mlx-community/Qwen3.8-27B-4bit
 
 `make check` needs no model weights, but it runs the Metal tests, so it needs a
 Mac that Splash supports: it runs the source checks, `check-native-cpu`,
-`check-native-metal`, `check-native-build` and the Python checks. `make
+`check-native-metal`, `check-native-build`, the Python checks and the Rust
+server's suite (`check-rust-server`, `cargo test` over `server-rs/`). `make
 check-native-cpu` builds production and runs native CPU tests without a GPU;
 `make check-native-metal` requires a supported Metal device and runs the kernel
 tests under shader validation, and the Linear pipeline resource check without
 it. They include loading small synthetic MLX, GGUF and vision sources and the
 GGUF kernels on synthetic tensors. `make check-native-build` builds every
 native test, benchmark and tool and runs none. Hosted CI runs the CPU checks,
-`check-native-build`, the sanitizers and the Python tests. `make
+`check-native-build`, the sanitizers, the Python tests and the Rust server
+suite. `make
 test-sanitizers-metal` runs the Metal tests of the components whose host steps
 share their state with the engine thread and the SSD readers (the hot block
 cache of spilled KV and the history stream) under ThreadSanitizer, built with
