@@ -28,7 +28,10 @@ final class MenuBarModel: ObservableObject {
     @Published private(set) var prefillTokensPerSecond: Double?
     @Published private(set) var pending = 0
     @Published private(set) var decodeHistory: [Double] = []
-    @Published private(set) var physicalBytes: UInt64?
+    /// The bytes the memory budget is charged for, not the host
+    /// footprint: the menu's share of the budget reads the same figure the
+    /// dashboard's ring does.
+    @Published private(set) var memoryBytes: UInt64?
     @Published private(set) var memoryLimitBytes: UInt64?
     @Published private(set) var uptimeText: String?
 
@@ -88,10 +91,10 @@ final class MenuBarModel: ObservableObject {
         if decodeHistory != model.decodeHistory {
             decodeHistory = model.decodeHistory
         }
-        if physicalBytes != live.physicalBytes {
-            physicalBytes = live.physicalBytes
+        if memoryBytes != live.chargedBytes {
+            memoryBytes = live.chargedBytes
         }
-        let limit = live.configuredMemoryLimitBytes ?? live.governorLimitBytes
+        let limit = live.budgetLimitBytes
         if memoryLimitBytes != limit { memoryLimitBytes = limit }
         if uptimeText != model.uptimeText { uptimeText = model.uptimeText }
     }

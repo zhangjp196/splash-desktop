@@ -62,7 +62,7 @@ struct MenuBarView: View {
                         .frame(width: 5, height: 5)
                     Text(L10n.format(
                         "menu.memory",
-                        bytes(menu.physicalBytes),
+                        bytes(menu.memoryBytes),
                         bytes(menu.memoryLimitBytes)
                     ))
                     .font(.system(size: 9, design: .monospaced))
@@ -203,7 +203,7 @@ struct MenuBarView: View {
     }
 
     private var memoryTint: Color {
-        guard let used = menu.physicalBytes,
+        guard let used = menu.memoryBytes,
               let limit = menu.memoryLimitBytes,
               limit > 0 else { return SplashPalette.muted }
         let share = Double(used) / Double(limit)

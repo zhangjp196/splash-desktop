@@ -27,7 +27,7 @@ struct OverviewPane: View {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 11) {
                     metric(L10n.string("overview.metric.decode"), model.live.updated ? model.live.decodeTokensPerSecond.map { String(format: "%.1f", $0) } : nil, "tok/s", "bolt.fill")
                     metric(L10n.string("overview.metric.ttft"), model.live.ttftSamples > 0 ? model.live.ttftP50Milliseconds.map { String(format: "%.0f", $0) } : nil, "ms", "clock")
-                    metric(L10n.string("overview.metric.memory"), model.live.updated ? model.live.physicalBytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory) } : nil, "", "memorychip")
+                    metric(L10n.string("overview.metric.memory"), model.live.updated ? model.live.chargedBytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory) } : nil, "", "memorychip")
                     metric(L10n.string("overview.metric.completed"), requestTotal.map(String.init), "", "arrow.trianglehead.2.clockwise")
                 }
                 HStack(alignment: .top, spacing: 14) {

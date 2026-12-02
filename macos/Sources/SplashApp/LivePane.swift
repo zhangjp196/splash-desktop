@@ -304,33 +304,50 @@ struct LivePane: View {
         ]
     }
 
-    /// Memory in four blocks: what the engine holds against the budget it is
-    /// held to, that budget, the Metal address space whose weight pages the
-    /// host may reclaim, and the SSD cache. The budget names the panel's own
-    /// `--max-memory` when it sets one, and says so, so a card never hides
-    /// whether the limit shown is the configured one or the automatic plan's;
-    /// the held card keeps the peak in its bar's note, which the figure and
-    /// the budget alone cannot show.
+    /// Memory in five blocks: what the budget is charged and how close that is
+    /// to the limit, the limit itself, the host's resident pages beside it, the
+    /// weights' idle release, and the SSD cache. The charged card keeps the
+    /// peak in its note, which the figure and the budget alone cannot show.
+    ///
+    /// The charged figure is the Metal allocation, because that is what the
+    /// governor's budget is charged for and what `ready` tests. The host
+    /// footprint is its own card: it counts resident pages only, so the two
+    /// numbers legitimately differ and neither may be divided by the other's
+    /// total.
     private func memory(_ live: LiveStatus) -> [MetricCard] {
-        let limit = live.configuredMemoryLimitBytes ?? live.governorLimitBytes
-        let held = share(live.physicalBytes, of: limit)
-        let peak = live.peakPhysicalBytes ?? live.peakBytes
-        let limitCaption = live.configuredMemoryLimitBytes != nil
-            ? L10n.string("live.caption.limit_configured")
-            : L10n.string("live.caption.limit_automatic")
+        let limit = live.budgetLimitBytes
+        let charged = live.chargedBytes
+        let held = share(charged, of: limit)
+        // Which ceiling this is: the panel's own, the plan's automatic one, or
+        // a configured ceiling the plan had to lower to what the Mac can hold.
+        let limitCaption: String
+        if let configured = live.configuredMemoryLimitBytes,
+           let governor = live.governorLimitBytes,
+           configured != governor {
+            limitCaption = L10n.format(
+                "live.caption.limit_lowered", bytes(configured), bytes(governor)
+            )
+        } else if live.configuredMemoryLimitBytes != nil {
+            limitCaption = L10n.string("live.caption.limit_configured")
+        } else {
+            limitCaption = L10n.string("live.caption.limit_automatic")
+        }
+        let residentCaption = live.peakPhysicalBytes.map {
+            L10n.format("live.caption.peak_of", bytes($0))
+        } ?? L10n.string("live.physical_memory_caption")
         return [
-            MetricCard(title: L10n.string("live.physical_memory"),
-                       value: bytes(live.physicalBytes),
-                       caption: L10n.string("live.physical_memory_caption"),
+            MetricCard(title: L10n.string("live.budget_used"),
+                       value: bytes(charged),
                        systemImage: "cpu", tint: SplashPalette.mint,
                        progress: held.value,
-                       progressCaption: heldNote(held.caption, peak)),
+                       progressCaption: heldNote(held.caption, live.peakBytes)),
             MetricCard(title: L10n.string("live.memory_limit"),
                        value: bytes(limit),
                        caption: limitCaption,
                        systemImage: "memorychip", tint: SplashPalette.blue),
-            MetricCard(title: L10n.string("live.current_memory"), value: bytes(live.currentBytes),
-                       caption: L10n.string("live.current_memory_caption"),
+            MetricCard(title: L10n.string("live.physical_memory"),
+                       value: bytes(live.physicalBytes),
+                       caption: residentCaption,
                        systemImage: "square.stack.3d.up.fill", tint: SplashPalette.violet),
             MetricCard(title: L10n.string("live.weights"),
                        value: weightsState(live),

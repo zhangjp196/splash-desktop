@@ -42,10 +42,14 @@ struct LiveStatus: Equatable {
     var cancelled = 0
     var pending = 0
     var pendingLimit = 0
+    /// The Metal bytes the memory governor charges the engine for: the larger
+    /// of its own tracked buffers and what the device has allocated. This is
+    /// the figure the budget and readiness are measured against.
     var currentBytes: UInt64?
     var peakBytes: UInt64?
-    /// Host memory the engine actually occupies; the allocated bytes above
-    /// are address space whose weight pages the host reclaims when idle.
+    /// Host memory the engine actually occupies (`phys_footprint`). It counts
+    /// resident pages only, so file-backed weight pages can keep it far below
+    /// the charged bytes above; it must never be divided by the budget.
     var physicalBytes: UInt64?
     var peakPhysicalBytes: UInt64?
     /// The budget the memory governor holds the engine to, and the ceiling the
@@ -95,6 +99,37 @@ struct LiveStatus: Equatable {
     var thermalScale: Double?
     var pacedWaits: Int?
     var pacedWaitMilliseconds: Double?
+}
+
+extension LiveStatus {
+    /// The budget the engine is actually held to: the governor's own limit,
+    /// which readiness and every allocation are tested against. The panel's
+    /// configured ceiling is the fallback for a status that predates the
+    /// governor, and tells the board which kind of budget this is.
+    var budgetLimitBytes: UInt64? {
+        if let governor = governorLimitBytes, governor > 0 { return governor }
+        return configuredMemoryLimitBytes
+    }
+
+    /// The bytes the budget is charged for. The governor charges Metal
+    /// allocations, not the host footprint, so `/status`'s `physical_bytes`
+    /// (resident pages only, with clean weight pages left out) is used just
+    /// when the engine reports no allocation at all.
+    var chargedBytes: UInt64? {
+        if let charged = currentBytes, charged > 0 { return charged }
+        return physicalBytes
+    }
+
+    /// The share of the budget in use, or nil while either side is unknown.
+    /// Every surface that shows "of budget" reads this one value, so the ring,
+    /// the history behind it, the menu bar and the overview cannot disagree.
+    /// It is not clamped: an engine that overran its budget reads over 100%,
+    /// and the gauge clips only the arc, never the number.
+    var budgetFraction: Double? {
+        guard let charged = chargedBytes, let limit = budgetLimitBytes, limit > 0
+        else { return nil }
+        return Double(charged) / Double(limit)
+    }
 }
 
 /// What the engine appears to be doing right now, inferred from the counters

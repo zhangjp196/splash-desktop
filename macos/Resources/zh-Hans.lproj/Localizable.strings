@@ -168,14 +168,13 @@
 "live.caption.peak_acceptance" = "最大 %@";
 "live.caption.limit_configured" = "面板设置的上限（--max-memory）";
 "live.caption.limit_automatic" = "引擎按机型自动规划";
+"live.caption.limit_lowered" = "面板设置 %@，引擎按可用内存降到 %@";
 "live.submitted" = "已提交";
 "live.failed" = "失败";
 "live.pending" = "排队中";
 "live.waiting" = "等待中";
-"live.current_memory" = "Metal 地址空间";
-"live.current_memory_caption" = "虚拟占位非实际占用，权重页可被系统回收";
 "live.physical_memory" = "物理内存占用";
-"live.physical_memory_caption" = "引擎实际占用 / 可用预算";
+"live.physical_memory_caption" = "常驻物理页，不含可回收的文件映射";
 "live.memory_limit" = "内存预算";
 "live.weights" = "模型权重";
 "live.weights.resident" = "常驻";
@@ -449,7 +448,6 @@
 "live.lifecycle" = "请求生命周期";
 "live.lifecycle.caption" = "实时，每秒刷新";
 "live.memory_of_budget" = "占预算";
-"live.caption.allocated" = "Metal %@";
 "live.last_minute" = "最近一分钟";
 "live.caption.queue_short" = "排队";
 
@@ -475,6 +473,9 @@
 "about.feature.local" = "默认本地私密";
 "about.footer" = "为 Apple 芯片上的 Splash 打造。";
 "live.memory.auto" = "自动预算";
+"live.budget_used" = "预算占用";
+"live.caption.host_resident" = "宿主驻留";
+"live.caption.peak_short" = "峰值";
 "live.memory.configured" = "手动预算";
 
 // 实时面板的附加内容：活动流、图表拖拽与操作提示。

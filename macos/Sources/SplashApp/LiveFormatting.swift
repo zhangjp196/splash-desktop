@@ -85,8 +85,10 @@ extension LivePane {
         _ used: UInt64?, of total: UInt64?
     ) -> (value: Double?, caption: String?) {
         guard let used, let total, total > 0 else { return (nil, nil) }
-        let fraction = min(1, Double(used) / Double(total))
-        return (fraction, L10n.format("live.caption.share", percent(fraction), bytes(total)))
+        let share = Double(used) / Double(total)
+        // The bar cannot draw past full, but an overrun must still read as one:
+        // only the drawn fraction is clamped, not the percentage beside it.
+        return (min(1, share), L10n.format("live.caption.share", percent(share), bytes(total)))
     }
 
     func tokens(_ value: Int?) -> String {

@@ -79,9 +79,11 @@ enum SelfCheck {
                 prefillTokensPerSecond: 318.4, draftAcceptanceRate: 0.72,
                 ttftP50Milliseconds: 210, ttftP95Milliseconds: 480, ttftSamples: 121,
                 itlP50Milliseconds: 28, itlP95Milliseconds: 41, itlSamples: 4096,
+                peakDecodeTokensPerSecond: 52.4, peakPrefillTokensPerSecond: 412.9,
+                peakDraftAcceptanceRate: 0.81,
                 submitted: 128, completed: 121, failed: 2, cancelled: 5,
                 pending: 3, pendingLimit: 24, currentBytes: 18_300_000_000,
-                peakBytes: 21_200_000_000, physicalBytes: 17_100_000_000,
+                peakBytes: 21_200_000_000, physicalBytes: 1_440_000_000,
                 peakPhysicalBytes: 19_400_000_000,
                 governorLimitBytes: 24_000_000_000, configuredMemoryLimitBytes: 28_000_000_000,
                 cacheHitRate: 0.68, kvDiskHitTokens: 96_000, kvDiskHitRate: 0.42,
@@ -98,6 +100,7 @@ enum SelfCheck {
             model.decodeHistory = (0..<60).map { 30 + sin(Double($0) / 5) * 12 }
             model.prefillHistory = (0..<60).map { 280 + cos(Double($0) / 7) * 80 }
             model.acceptanceHistory = (0..<60).map { 68 + sin(Double($0) / 9) * 8 }
+            model.memoryHistory = (0..<60).map { 0.38 + 0.38 * Double($0) / 59 }
             write(LivePane().environmentObject(model), width: 1200, height: 900, "live")
 
             // The log pane over a transcript shaped like a chatty model load,

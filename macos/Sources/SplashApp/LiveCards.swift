@@ -60,46 +60,41 @@ struct LiveStageBadge: View {
     private var color: Color { stageColor(stage) }
 }
 
-/// The Metal memory the engine holds, as a ring against its budget, with the
-/// minute behind it and the peak it has reached. Equatable over its inputs, so
-/// an unchanged reading skips the ring and the pills.
+/// The memory budget as the page's headline: how much of it the engine's Metal
+/// allocations charge, the minute behind it, and the two readings that qualify
+/// it — what the device holds and what the host keeps resident. Equatable over
+/// its inputs, so an unchanged reading skips the ring and the chart.
+///
+/// The ring divides the *charged* bytes by the budget, never the host
+/// footprint: the governor charges allocations, and `phys_footprint` leaves
+/// out clean file-backed weight pages, so a footprint ring would report a
+/// fraction of the budget the engine never agreed to.
 struct MemoryPanel: View, Equatable {
     let live: LiveStatus
     let history: [Double]
 
     var body: some View {
-        let limit = live.configuredMemoryLimitBytes ?? live.governorLimitBytes
-        let fraction = fraction(live.physicalBytes, of: limit)
-        let tint = fraction > 0.85 ? SplashPalette.rose : SplashPalette.blue
+        let fraction = live.budgetFraction
+        let tint = (fraction ?? 0) > 0.85 ? SplashPalette.rose : SplashPalette.blue
 
         return HStack(spacing: 18) {
             RingGauge(
-                fraction: fraction,
+                fraction: fraction ?? 0,
                 tint: tint,
                 lineWidth: 11,
-                label: fraction > 0 ? String(format: "%.0f%%", fraction * 100) : "—",
+                label: fraction.map { String(format: "%.0f%%", $0 * 100) } ?? "—",
                 detail: L10n.string("live.memory_of_budget")
             )
-            .frame(width: 122, height: 122)
+            .frame(width: 118, height: 118)
 
-            VStack(alignment: .leading, spacing: 6) {
-                SectionLabel(
-                    title: L10n.string("live.physical_memory"),
-                    systemImage: "memorychip.fill",
-                    tint: tint
-                )
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(bytes(live.physicalBytes))
-                        .font(.system(size: 23, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                    Text(verbatim: "/ \(bytes(limit))")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(SplashPalette.faint)
-                        .lineLimit(1)
-                }
-                Sparkline(values: history, tint: tint, upperBound: 1)
-                    .frame(height: 24)
+            VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
+                    SectionLabel(
+                        title: L10n.string("live.budget_used"),
+                        systemImage: "memorychip.fill",
+                        tint: tint
+                    )
+                    Spacer(minLength: 4)
                     Pill(
                         text: L10n.string(
                             live.configuredMemoryLimitBytes != nil
@@ -108,22 +103,56 @@ struct MemoryPanel: View, Equatable {
                         ),
                         tint: SplashPalette.blue
                     )
-                    if let current = live.currentBytes {
-                        Pill(
-                            text: L10n.format("live.caption.allocated", bytes(current)),
-                            tint: SplashPalette.violet
-                        )
-                    }
                     if live.weightsKnown {
                         Pill(text: weightsPill.text, tint: weightsPill.tint)
                     }
                 }
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(bytes(live.chargedBytes))
+                        .font(.system(size: 23, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Text(verbatim: "/ \(bytes(live.budgetLimitBytes))")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(SplashPalette.faint)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 10) {
+                    fact(L10n.string("live.caption.host_resident"), live.physicalBytes)
+                    Text(verbatim: "·")
+                        .font(.system(size: 9))
+                        .foregroundStyle(SplashPalette.faint)
+                    fact(L10n.string("live.caption.peak_short"), live.peakBytes)
+                    Spacer(minLength: 0)
+                }
+                Sparkline(values: history, tint: tint, upperBound: 1)
+                    .frame(height: 26)
+                Text(L10n.string("live.last_minute"))
+                    .font(.system(size: 8.5, design: .monospaced))
+                    .foregroundStyle(SplashPalette.faint)
+                    .lineLimit(1)
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(17)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .glassPanel(tint: tint, raised: true)
+    }
+
+    /// One labelled secondary reading: the name, then its figure.
+    private func fact(_ title: String, _ value: UInt64?) -> some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.system(size: 9))
+                .foregroundStyle(SplashPalette.faint)
+            Text(bytes(value))
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(SplashPalette.muted)
+        }
+        .lineLimit(1)
     }
 
     /// The weights' idle state, so the overview shows a released or
@@ -136,11 +165,6 @@ struct MemoryPanel: View, Equatable {
             return (L10n.string("live.weights.released"), SplashPalette.amber)
         }
         return (L10n.string("live.weights.resident"), SplashPalette.mint)
-    }
-
-    private func fraction(_ used: UInt64?, of total: UInt64?) -> Double {
-        guard let used, let total, total > 0 else { return 0 }
-        return min(1, Double(used) / Double(total))
     }
 
     private func bytes(_ value: UInt64?) -> String {

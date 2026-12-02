@@ -7,10 +7,11 @@ import SwiftUI
 /// The tile rows are deliberately uniform: a metrics board is read by
 /// comparing neighbours, so every rectangle in a row is the same size rather
 /// than sized to its own text. The heights hold the tallest content a tile can
-/// have (a value and a bar), so nothing grows past them.
+/// have (a value, one line of note under it, and a bar), and notes are kept to
+/// one line so nothing grows past them.
 enum TileMetrics {
-    static let heroHeight: CGFloat = 168
-    static let cardHeight: CGFloat = 112
+    static let heroHeight: CGFloat = 176
+    static let cardHeight: CGFloat = 128
     static let corner: CGFloat = 16
 }
 
@@ -58,7 +59,7 @@ struct MetricCard: View, Identifiable, Equatable {
     var chartMax: Double?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Image(systemName: systemImage)
                     .font(.system(size: 11, weight: .bold))
@@ -93,14 +94,28 @@ struct MetricCard: View, Identifiable, Equatable {
             }
 
             if !history.isEmpty {
+                Spacer(minLength: 0)
                 Sparkline(values: history, tint: tint, upperBound: chartMax)
                     .frame(height: 20)
                     .padding(.top, 1)
             } else if let progress {
+                Spacer(minLength: 0)
                 Meter(fraction: progress, tint: tint)
                     .padding(.top, 2)
             }
 
+            // The figure's context: the share it is a part of, the peak behind
+            // an average, how many samples a percentile rests on, which kind of
+            // budget is shown. A bar alone cannot say any of that, so the line
+            // renders whenever a caller provided one.
+            if let note = progressCaption ?? (caption.isEmpty ? nil : caption) {
+                Text(note)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(SplashPalette.faint)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .minimumScaleFactor(0.85)
+            }
         }
         .padding(13)
         .frame(maxWidth: .infinity, minHeight: TileMetrics.cardHeight,
@@ -194,12 +209,23 @@ struct HeroCard: View, Equatable {
             }
 
             if !history.isEmpty {
+                Spacer(minLength: 0)
                 Sparkline(values: history, tint: tint, upperBound: chartMax)
-                    .frame(height: 34)
+                    .frame(height: 32)
             } else if let progress {
+                Spacer(minLength: 0)
                 Meter(fraction: progress, tint: tint)
             }
 
+            // The quiet line under the headline: the peak behind an average
+            // rate, which the big figure hides.
+            if !note.isEmpty {
+                Text(note)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(SplashPalette.faint)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, minHeight: TileMetrics.heroHeight,
@@ -218,9 +244,9 @@ struct Sparkline: View {
 
     var body: some View {
         Canvas { context, size in
-            guard values.count > 1, size.width > 1, size.height > 1 else { return }
+            guard !values.isEmpty, size.width > 1, size.height > 1 else { return }
             let peak = max(upperBound ?? values.max() ?? 1, 0.0001)
-            let step = size.width / CGFloat(values.count - 1)
+            let step = size.width / CGFloat(max(values.count - 1, 1))
             func point(_ index: Int) -> CGPoint {
                 let value = min(max(values[index], 0), peak)
                 let y = size.height - CGFloat(value / peak) * (size.height - 3) - 1.5
@@ -228,9 +254,17 @@ struct Sparkline: View {
             }
 
             var line = Path()
-            line.move(to: point(0))
-            for index in 1..<values.count {
-                line.addLine(to: point(index))
+            if values.count == 1 {
+                // The first second of a series: one reading, drawn as the level
+                // it holds to the newest sample rather than as nothing at all.
+                let level = point(0)
+                line.move(to: CGPoint(x: 0, y: level.y))
+                line.addLine(to: CGPoint(x: size.width, y: level.y))
+            } else {
+                line.move(to: point(0))
+                for index in 1..<values.count {
+                    line.addLine(to: point(index))
+                }
             }
 
             var area = line
@@ -256,7 +290,11 @@ struct Sparkline: View {
                 style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
             )
 
-            let last = point(values.count - 1)
+            // The newest sample's dot: the right edge for a single reading,
+            // whose level line already spans the canvas.
+            let last = values.count == 1
+                ? CGPoint(x: size.width, y: point(0).y)
+                : point(values.count - 1)
             context.fill(
                 Path(ellipseIn: CGRect(x: last.x - 2.4, y: last.y - 2.4, width: 4.8, height: 4.8)),
                 with: .color(tint)

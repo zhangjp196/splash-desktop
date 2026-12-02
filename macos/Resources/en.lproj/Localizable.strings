@@ -168,14 +168,13 @@
 "live.caption.peak_acceptance" = "max %@";
 "live.caption.limit_configured" = "the panel's limit (--max-memory)";
 "live.caption.limit_automatic" = "planned by the engine for this Mac";
+"live.caption.limit_lowered" = "set %@; planned at %@";
 "live.submitted" = "Submitted";
 "live.failed" = "Failed";
 "live.pending" = "Pending";
 "live.waiting" = "Waiting";
-"live.current_memory" = "Metal address space";
-"live.current_memory_caption" = "Virtual, not physical; weight pages are reclaimable";
 "live.physical_memory" = "Physical memory";
-"live.physical_memory_caption" = "Held now / the budget";
+"live.physical_memory_caption" = "Resident pages; reclaimable file mappings excluded";
 "live.memory_limit" = "Memory budget";
 "live.weights" = "Model weights";
 "live.weights.resident" = "Resident";
@@ -450,7 +449,6 @@
 "live.lifecycle" = "Request lifecycle";
 "live.lifecycle.caption" = "live, every second";
 "live.memory_of_budget" = "of budget";
-"live.caption.allocated" = "Metal %@";
 "live.last_minute" = "Last minute";
 "live.caption.queue_short" = "queued";
 
@@ -476,6 +474,9 @@
 "about.feature.local" = "Private by default";
 "about.footer" = "Built for Splash on Apple silicon.";
 "live.memory.auto" = "Auto budget";
+"live.budget_used" = "Budget used";
+"live.caption.host_resident" = "Resident";
+"live.caption.peak_short" = "Peak";
 "live.memory.configured" = "Set budget";
 
 // The live board's extra layers: a short activity feed, chart scrubbing and

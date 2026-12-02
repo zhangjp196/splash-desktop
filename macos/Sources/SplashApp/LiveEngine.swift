@@ -231,13 +231,6 @@ final class LiveEngine: ObservableObject {
         self[keyPath: path] = series
     }
 
-    /// The share of the memory budget in use, for the ring and its history.
-    private func memoryFraction(_ status: LiveStatus) -> Double? {
-        let limit = status.configuredMemoryLimitBytes ?? status.governorLimitBytes
-        guard let used = status.physicalBytes, let limit, limit > 0 else { return nil }
-        return min(1, Double(used) / Double(limit))
-    }
-
     /// Turn the counter deltas into the live board's short activity feed. The
     /// first sample of a server is skipped: it reports totals from before the
     /// panel started watching, which are not events of this session.
@@ -457,7 +450,7 @@ final class LiveEngine: ObservableObject {
         record(status.decodeTokensPerSecond, in: \.decodeHistory)
         record(status.prefillTokensPerSecond, in: \.prefillHistory)
         record((status.draftAcceptanceRate ?? 0) * 100, in: \.acceptanceHistory)
-        record(memoryFraction(status), in: \.memoryHistory)
+        record(status.budgetFraction, in: \.memoryHistory)
         recordEvents(from: previous, to: status)
         advanceStage(from: previous, to: status)
         live = status
