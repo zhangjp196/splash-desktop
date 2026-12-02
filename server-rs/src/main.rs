@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use splash_server::chat_format::{flint, qwen};
+use splash_server::chat_format::{flint, inkling2, qwen};
 use splash_server::engine::EngineClient;
 use splash_server::serve::{Pipeline, RecoveryListener, Server};
 use splash_server::templates::load_chat_templates;
@@ -539,6 +539,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     let format = match assembly["family"].as_str() {
         Some("Flint") => flint(),
+        Some("Inkling-2-Mini") => inkling2(),
         Some("Qwen3.8-4B" | "Qwen3.5-9B" | "Qwen3.8-27B" | "Qwen3.6-35B-A3B"
             | "Qwen3.5-122B-A10B" | "Qwen3.8-Flash-Next") => qwen(),
         family => return Err(format!("unsupported model family: {family:?}").into()),

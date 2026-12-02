@@ -26,6 +26,16 @@ pub struct ToolCallSyntax {
     pub value_open: &'static str,
     pub value_close: &'static str,
     pub arguments_close: &'static str,
+    /// The tag a call opens with where the family frames it as a message (a
+    /// call of the "json" kind); empty where TOOL_CALL_OPEN opens it.
+    pub call_tag: &'static str,
+    /// The tag that closes a call of the "json" kind; empty where the
+    /// arguments' close and TOOL_CALL_CLOSE do.
+    pub call_close: &'static str,
+    /// How the arguments are laid out: as argument tags (Qwen's, Flint's),
+    /// or as one JSON object (Inkling 2's), whose keys name the function and
+    /// its arguments.
+    pub arguments: ArgumentLayout,
     /// Whether each of its tags is a token of the family's tokenizer, as
     /// TOOL_CALL_OPEN and TOOL_CALL_CLOSE are in every family's, which
     /// grammars then write as that token; otherwise they write the tags as
@@ -33,10 +43,33 @@ pub struct ToolCallSyntax {
     pub tags_are_tokens: bool,
 }
 
+/// How a call's arguments are laid out between the call's tags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArgumentLayout {
+    /// Each argument is key_open, its name and key_close, then value_open,
+    /// the value and value_close.
+    Tags,
+    /// The arguments are one JSON object, `{"<name_key>":NAME,"<arguments_key>":{...}}`,
+    /// streamed as written.
+    Json {
+        name_key: &'static str,
+        arguments_key: &'static str,
+    },
+}
+
 impl ToolCallSyntax {
+    /// Whether the call's arguments are one JSON object.
+    pub fn is_json(&self) -> bool {
+        matches!(self.arguments, ArgumentLayout::Json { .. })
+    }
+
     /// The text a call opens with, up to its function's name.
     pub fn call_open(&self) -> String {
-        format!("{TOOL_CALL_OPEN}{}", self.name_open)
+        if self.call_tag.is_empty() {
+            format!("{TOOL_CALL_OPEN}{}", self.name_open)
+        } else {
+            self.call_tag.to_string()
+        }
     }
 
     /// What follows TOOL_CALL_OPEN in a call of tool `name`, up to its
@@ -88,6 +121,9 @@ pub const QWEN_XML: ToolCallSyntax = ToolCallSyntax {
     value_open: "\n",
     value_close: "\n</parameter>\n",
     arguments_close: "</function>\n",
+    call_tag: "",
+    call_close: "",
+    arguments: ArgumentLayout::Tags,
     tags_are_tokens: false,
 };
 
@@ -103,6 +139,26 @@ pub const GLM_ARGS: ToolCallSyntax = ToolCallSyntax {
     value_open: "<arg_value>",
     value_close: "</arg_value>",
     arguments_close: "",
+    call_tag: "",
+    call_close: "",
+    arguments: ArgumentLayout::Tags,
+    tags_are_tokens: true,
+};
+
+/// Inkling 2's JSON call: the model's message tagged for the function, then
+/// the call as one JSON object, `{"name":NAME,"args":{...}}`, closed by the
+/// message end; each tag is a token. Ported from `INKLING2_JSON`.
+pub const INKLING2_JSON: ToolCallSyntax = ToolCallSyntax {
+    name_open: "",
+    name_close: "<|content_invoke_tool_json|>",
+    key_open: "",
+    key_close: "",
+    value_open: "",
+    value_close: "",
+    arguments_close: "",
+    call_tag: "<|message_model|>",
+    call_close: "<|end_message|>",
+    arguments: ArgumentLayout::Json { name_key: "name", arguments_key: "args" },
     tags_are_tokens: true,
 };
 
@@ -116,15 +172,48 @@ pub struct ChatFormat {
     /// The engine's stop tokens, each with the text its tokenizer encodes
     /// as that token; the tokenizer's EOS is one.
     pub stop_tokens: Vec<(&'static str, u32)>,
+    /// The text that opens a reasoning block and the one that closes it.
+    pub think_open: &'static str,
+    pub think_close: &'static str,
     /// The token of THINK_END, which closes the reasoning.
     pub think_end_id: u32,
     /// The token of THINK_START where the model opens its reasoning
     /// itself, as its first token; `None` where the generation prompt
     /// opens it, as Qwen's do by the request's reasoning effort.
     pub think_start_id: Option<u32>,
+    /// The tokens of think_open where the model opens its reasoning itself,
+    /// as a template without a thinking switch leaves it to (Flint's), or
+    /// may open it again after text (Inkling 2's).
+    pub think_start_ids: Vec<u32>,
+    /// Whether a request's reasoning effort or enable_thinking reaches the
+    /// model's template (Qwen's and Inkling 2's), or the model decides each
+    /// turn (Flint's).
+    pub reasoning_switch: bool,
+    /// Whether the model may open a reasoning block again after text, where
+    /// reasoning returns (Inkling 2's); otherwise only the output's start
+    /// reasons.
+    pub reasoning_returns: bool,
+    /// The texts that open a block of the answer's text, each closed by
+    /// text_close, which the answer's text leaves out.
+    pub text_frames: Vec<&'static str>,
+    pub text_close: Option<&'static str>,
+    /// Whether the model opens each of its messages itself (Inkling 2's), so
+    /// the generation prompt appends no message opening.
+    pub opens_own_message: bool,
+    /// The tags the model writes that are not its text: a call's and a
+    /// message's blocks, which the answer keeps whole or drops.
+    pub visible_tags: Vec<&'static str>,
+    /// The tokens a chat prompt's turns open with, and the text an image's
+    /// placeholder tokens stand for; empty where the family has none.
+    pub turn_openings: Vec<&'static str>,
+    pub image_pad: Option<&'static str>,
     /// The token of TOOL_CALL_OPEN.
     pub call_open_id: u32,
     pub call_syntax: ToolCallSyntax,
+    /// Whether a call's opening also ends the reasoning where a call may
+    /// follow (Qwen's); false where the model opens its reasoning itself and
+    /// closes it before it calls one (Flint's, Inkling 2's).
+    pub calls_end_reasoning: bool,
     /// The template's special token after which prompt tokenization
     /// reuses a cached prompt's tokens.
     pub message_boundary: &'static str,
@@ -141,7 +230,7 @@ impl ChatFormat {
     /// reasoning itself decides each turn whether to reason, whatever the
     /// request says.
     pub fn reasoning_switch(&self) -> bool {
-        self.think_start_id.is_none()
+        self.reasoning_switch
     }
 
     /// Whether a call's opening also ends the reasoning where a call may
@@ -150,7 +239,7 @@ impl ChatFormat {
     /// its reasoning itself closes it before it calls one, so there a
     /// call's opening is reasoning, as Flint's own parser reads it.
     pub fn calls_end_reasoning(&self) -> bool {
-        self.think_start_id.is_none()
+        self.calls_end_reasoning
     }
 }
 
@@ -165,10 +254,22 @@ pub fn qwen() -> ChatFormat {
         ("\u{003c}\u{002f}\u{0074}\u{0068}\u{0069}\u{006e}\u{006b}\u{003e}", 248044),
         ("<|im_end|>", 248046),
     ],
+    think_open: THINK_START,
+    think_close: THINK_END,
     think_end_id: 248069,
     think_start_id: None,
+    think_start_ids: Vec::new(),
+    reasoning_switch: true,
+    reasoning_returns: false,
+    text_frames: Vec::new(),
+    text_close: None,
+    opens_own_message: false,
+    visible_tags: Vec::new(),
+    turn_openings: Vec::new(),
+    image_pad: None,
     call_open_id: 248058,
     call_syntax: QWEN_XML,
+    calls_end_reasoning: true,
     message_boundary: "<|im_end|>",
     }
 }
@@ -186,10 +287,64 @@ pub fn flint() -> ChatFormat {
         ("\u{003c}\u{002f}\u{0074}\u{0068}\u{0069}\u{006e}\u{006b}\u{003e}", 150005),
         ("<|developer|>", 150018),
     ],
+    think_open: THINK_START,
+    think_close: THINK_END,
     think_end_id: 150007,
     think_start_id: Some(150006),
+    think_start_ids: vec![150006],
+    reasoning_switch: false,
+    reasoning_returns: false,
+    text_frames: Vec::new(),
+    text_close: None,
+    opens_own_message: false,
+    visible_tags: Vec::new(),
+    turn_openings: Vec::new(),
+    image_pad: None,
     call_open_id: 150010,
     call_syntax: GLM_ARGS,
+    calls_end_reasoning: false,
     message_boundary: "\u{003c}\u{0074}\u{0068}\u{0069}\u{006e}\u{006b}\u{003e}",
+    }
+}
+
+/// Inkling 2's: the model opens each of its messages itself, the reasoning
+/// (`<|content_thinking|>`) may return after text, the answer's text and a
+/// call error are framed by `<|content_text|>` and `<|content_tool_error|>`,
+/// and a call is one JSON object. A turn ends with
+/// `<|content_model_end_sampling|>`, the family's EOS. Ported from
+/// `INKLING2` in `server/chat_format.py`.
+pub fn inkling2() -> ChatFormat {
+    ChatFormat {
+        vocabulary: 201024,
+        stop_tokens: vec![("<|content_model_end_sampling|>", 200006)],
+        think_open: "<|message_model|><|content_thinking|>",
+        think_close: "<|end_message|>",
+        think_end_id: 200010,
+        think_start_id: Some(200001),
+        think_start_ids: vec![200001, 200008],
+        reasoning_switch: true,
+        reasoning_returns: true,
+        text_frames: vec![
+            "<|message_model|><|content_text|>",
+            "<|message_model|><|content_tool_error|>",
+            "<|message_model|><|content_invoke_tool_text|>",
+        ],
+        text_close: Some("<|end_message|>"),
+        opens_own_message: true,
+        visible_tags: vec![
+            "<|message_model|>",
+            "<|content_thinking|>",
+            "<|content_text|>",
+            "<|content_tool_error|>",
+            "<|content_invoke_tool_text|>",
+            "<|content_invoke_tool_json|>",
+            "<|end_message|>",
+        ],
+        turn_openings: vec!["<|message_user|>", "<|message_model|>", "<|message_tool|>"],
+        image_pad: Some("<|content_image|>"),
+        call_open_id: 200001,
+        call_syntax: INKLING2_JSON,
+        calls_end_reasoning: false,
+        message_boundary: "<|end_message|>",
     }
 }
