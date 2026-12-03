@@ -5,9 +5,14 @@
 #include "ops/Linear.hpp"
 #include "ops/MoE.hpp"
 #include "ops/PagedAttention.hpp"
+#include "ops/RelativeAttention.hpp"
+
+#include <optional>
+#include <vector>
 #include "ops/inkling2_AttentionCalibration.hpp"
 
 #include <span>
+#include <utility>
 
 namespace splash::ops {
 
@@ -35,6 +40,11 @@ public:
       DraftAttentionShape shape, uint32_t lanes) const;
   [[nodiscard]] MoePlan moePrefill(MoeShape shape, uint32_t rows) const;
   [[nodiscard]] MoePlan moeDecode(MoeShape shape, uint32_t lanes) const;
+  // First row count of each prefill kernel class, excluding the maximum
+  // chunk already run separately at startup.
+  [[nodiscard]] std::vector<uint32_t> prefillRowClasses(
+      std::optional<MoeShape> moe, std::span<const RelativeAttentionVariant> relative,
+      kv::Layout layout, std::span<const std::pair<uint32_t, uint32_t>> floatSegments = {}) const;
 
   // Bounds cover every row count up to the requested maximum, not just that
   // one. Decode arenas use a per-lane stride of

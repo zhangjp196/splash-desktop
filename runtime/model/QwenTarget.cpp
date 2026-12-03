@@ -52,6 +52,12 @@ void requirePrefillStates(const QwenTargetGeometry &geometry, const QwenTargetPr
 
 } // namespace
 
+void QwenTargetGeometry::include(const ops::Projection &projection) {
+  decodeProjections.push_back(projection.shape());
+  for (const ops::QuantizedSegment &segment : projection.blocks().segments)
+    if (segment.isFloat()) prefillFloatSegments.emplace_back(segment.outputSize, segment.formatId);
+}
+
 void QwenTargetGeometry::finish(std::span<const ops::BlockMoeWeights *const> moeBlocks,
                                 const ops::Projection &logits) {
   // The format of most routed expert weights, GGUF_FMT_COUNT for none, and
@@ -78,7 +84,10 @@ void QwenTargetGeometry::finish(std::span<const ops::BlockMoeWeights *const> moe
   moeRouterFormat = *router && router < routers.end() - 1 ? uint32_t(router - routers.begin())
                                                           : ops::QuantizedSegment::kFloat32;
   prefillProjections = decodeProjections;
-  include(logits);
+  std::sort(prefillFloatSegments.begin(), prefillFloatSegments.end());
+  prefillFloatSegments.erase(std::unique(prefillFloatSegments.begin(), prefillFloatSegments.end()),
+                             prefillFloatSegments.end());
+  decodeProjections.push_back(logits.shape());
   for (auto *shapes : {&prefillProjections, &decodeProjections, &gateUpProjections}) {
     std::sort(shapes->begin(), shapes->end());
     shapes->erase(std::unique(shapes->begin(), shapes->end()), shapes->end());

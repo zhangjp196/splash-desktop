@@ -148,8 +148,10 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
   std::vector<ops::ProjectionShape> prefillProjections;
   std::vector<ops::ProjectionShape> decodeProjections;
   std::vector<ops::ProjectionShape> gateUpProjections;
+  // Actual float-path segment output sizes and formats used by prefill.
+  std::vector<std::pair<uint32_t, uint32_t>> prefillFloatSegments;
 
-  void include(const ops::Projection &projection) { decodeProjections.push_back(projection.shape()); }
+  void include(const ops::Projection &projection);
   void finish(std::span<const ops::BlockMoeWeights *const> moeBlocks, const ops::Projection &logits);
 
   // The window the target serves with its RoPE scaling, which everything

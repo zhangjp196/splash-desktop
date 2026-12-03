@@ -898,8 +898,19 @@ class RuntimeModel : public Model {
 public:
   ~RuntimeModel() override = default;
 
+  // Representative prefill rows selected for this model and device. The
+  // maximum chunk is warmed separately.
+  [[nodiscard]] virtual std::vector<uint32_t> prefillRowClasses() const { return {}; }
+  // Extra ANE shapes are best-effort and may be skipped on allocation failure.
+  [[nodiscard]] virtual std::vector<uint32_t> optionalPrefillRows() const { return {}; }
   // Actual rows, not padded dispatch rows; valid range is 1..prefillTokenBudget.
   virtual WarmupStepResult warmupPrefill(uint32_t rows) = 0;
+  // Models that can prepare a distinct longest-history graph report it as a
+  // separate warmup step for each selected prefill row class. The maximum
+  // prefill keeps its own history preparation inside warmupPrefill.
+  [[nodiscard]] virtual bool separatesPrefillHistoryPreparation() const noexcept { return false; }
+  virtual WarmupStepResult warmupPrefillRowsOnly(uint32_t rows) { return warmupPrefill(rows); }
+  virtual WarmupStepResult prepareWarmupPrefillHistory(uint32_t) { return {}; }
   virtual WarmupStepResult warmupDecodeBatch(uint32_t width) = 0;
   virtual WarmupStepResult warmupCompositeStateRestore() = 0;
   [[nodiscard]] virtual ModelMemoryActual actualRuntimeMemory() const = 0;

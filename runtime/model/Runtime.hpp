@@ -64,7 +64,12 @@ public:
   provideMask(uint64_t requestId, std::span<const uint32_t> words) override;
   void end(uint64_t requestId) override;
 
+  [[nodiscard]] std::vector<uint32_t> prefillRowClasses() const override;
+  [[nodiscard]] std::vector<uint32_t> optionalPrefillRows() const override;
   [[nodiscard]] WarmupStepResult warmupPrefill(uint32_t rows) override;
+  [[nodiscard]] bool separatesPrefillHistoryPreparation() const noexcept override { return true; }
+  [[nodiscard]] WarmupStepResult warmupPrefillRowsOnly(uint32_t rows) override;
+  [[nodiscard]] WarmupStepResult prepareWarmupPrefillHistory(uint32_t rows) override;
   [[nodiscard]] WarmupStepResult
   warmupDecodeBatch(uint32_t width) override;
   [[nodiscard]] WarmupStepResult
@@ -79,7 +84,8 @@ private:
   // One prefill of `rows` rows as request `id`, on the path a request's
   // opening chunk takes: target and draft, the KV it stages through.
   [[nodiscard]] WarmupStepResult warmupPrefillOnce(uint32_t rows,
-                                                   uint64_t id);
+                                                   uint64_t id,
+                                                   bool prepareHistory);
   // The state lane of a resident request; the storage checks that its
   // committed state can be cached.
   [[nodiscard]] uint32_t residentLane(uint64_t requestId);

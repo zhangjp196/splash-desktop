@@ -14,6 +14,7 @@
 #include <memory>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace splash::model {
@@ -241,6 +242,10 @@ class DFlashDraft final {
 public:
   DFlashDraft(const DFlashDraftWeights &weights, metal::MetalBackend &backend,
                const ops::ExecutionPlans &operators);
+
+  // Distinct (segment output size, format ID) pairs of float projections
+  // executed by context prefill, including the per-layer KV views.
+  [[nodiscard]] std::vector<std::pair<uint32_t, uint32_t>> prefillFloatProjections() const;
 
   void addContextPrefill(metal::CommandGraph &graph,
                          DFlashPrefillBuffers buffers, uint32_t rows,

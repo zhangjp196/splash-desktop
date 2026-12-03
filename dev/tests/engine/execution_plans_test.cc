@@ -5,6 +5,8 @@
 #include <array>
 #include <iostream>
 #include <limits>
+#include <set>
+#include <string>
 #include <stdexcept>
 
 namespace {
@@ -53,6 +55,91 @@ void covers(const Workspace &stride, const Workspace &needed, uint32_t lanes,
   for (auto field : fields)
     require((stride.*field) * lanes >= needed.*field,
             "workspace does not cover an installed plan");
+}
+
+void prefillClassesFollowPlans() {
+  for (uint32_t family : {9U, 10U}) {
+    const ExecutionPlans plans(device(family));
+    const kv::Layout layout{1, 4, 256};
+    const auto dense = plans.prefillRowClasses(std::nullopt, {}, layout);
+    const auto moe = plans.prefillRowClasses(routedShape, {}, layout);
+    require(!dense.empty() && dense.front() == 1 && std::is_sorted(dense.begin(), dense.end()),
+            "prefill classes are not ordered from one row");
+    for (uint32_t rows = 2; rows < SPLASH_PREFILL_TOKEN_BUDGET; ++rows) {
+      const auto previous = plans.moePrefill(routedShape, rows - 1).configuration();
+      const auto current = plans.moePrefill(routedShape, rows).configuration();
+      if (current.expertTile != previous.expertTile || current.ggufRouterTile != previous.ggufRouterTile)
+        require(std::find(moe.begin(), moe.end(), rows) != moe.end(),
+                "MoE prefill tile transition is absent from warmup classes");
+    }
+  }
+}
+
+void floatPrefillClassesFollowSegments() {
+  auto capabilities = device(10);
+  capabilities.gpuCoreCount = 20;
+  const ExecutionPlans plans(capabilities);
+  const kv::Layout layout{1, 4, 256};
+  using Segment = std::pair<uint32_t, uint32_t>;
+  const std::array f32{Segment{96, QuantizedSegment::kFloat32}};
+  const std::array bf16{Segment{96, GGUF_FMT_BF16}};
+  const std::array mixed{f32[0], bf16[0], Segment{256, QuantizedSegment::kFloat32}};
+  const auto contains = [](const auto &classes, uint32_t rows) {
+    return std::find(classes.begin(), classes.end(), rows) != classes.end();
+  };
+  const auto f32Classes = plans.prefillRowClasses(std::nullopt, {}, layout, f32);
+  const auto bf16Classes = plans.prefillRowClasses(std::nullopt, {}, layout, bf16);
+  const auto mixedClasses = plans.prefillRowClasses(std::nullopt, {}, layout, mixed);
+  require(plans.linear().ggufFloatTile(832, 96, QuantizedSegment::kFloat32) == FloatTile::Simdgroup &&
+              plans.linear().ggufFloatTile(833, 96, QuantizedSegment::kFloat32) == FloatTile::NeuralAccelerator &&
+              contains(f32Classes, 833),
+          "F32 segment's 833-row transition is absent from warmup classes");
+  require(plans.linear().ggufFloatTile(576, 96, GGUF_FMT_BF16) == FloatTile::Simdgroup &&
+              plans.linear().ggufFloatTile(577, 96, GGUF_FMT_BF16) == FloatTile::NeuralAccelerator &&
+              contains(bf16Classes, 577),
+          "BF16 segment's 577-row transition is absent from warmup classes");
+  for (const auto [outputSize, formatId] : mixed)
+    for (uint32_t rows = 2; rows < SPLASH_PREFILL_TOKEN_BUDGET; ++rows)
+      if (plans.linear().ggufFloatTile(rows, outputSize, formatId) !=
+          plans.linear().ggufFloatTile(rows - 1, outputSize, formatId))
+        require(contains(mixedClasses, rows), "mixed float segment transition is absent from warmup classes");
+  require(contains(mixedClasses, 577) && contains(mixedClasses, 833),
+          "mixed float segments did not preserve both format transitions");
+}
+
+void relativePrefillClassesCoverKernels(uint32_t family) {
+  const ExecutionPlans plans(device(family));
+  const kv::Layout layout{1, RelativeAttention::kKvHeads, RelativeAttention::kHeadDimension};
+  const std::array variants{RelativeAttentionVariant{0, true},
+                            RelativeAttentionVariant{RelativeAttention::kWindowTokens, false}};
+  const auto classes = plans.prefillRowClasses(std::nullopt, variants, layout);
+  std::set<std::string> warmed;
+  auto kernels = [&](uint32_t rows, uint32_t history = 0) {
+    const uint32_t pages = (rows + kv::kPageTokens - 1) / kv::kPageTokens;
+    const uint32_t historyPages = (history + rows + kv::kPageTokens - 1) / kv::kPageTokens;
+    const std::array sequence{Inkling2ChunkedPrefillParams(
+        PagedAttention::chunkParams(history, rows, pages * kv::kPageTokens, historyPages))};
+    std::set<std::string> result;
+    for (auto variant : variants) {
+      const auto plan = RelativeAttention::plan(sequence, layout, plans.calibration(),
+          plans.linear().int8Activations(), RelativeAttention::sequenceWorkspace(layout), variant);
+      for (const auto &dispatch : plan.dispatches()) {
+        if (plan.direct(dispatch)) result.insert(plan.directPipeline());
+        else { result.insert(plan.splitPipeline()); result.insert(plan.reducePipeline()); }
+      }
+    }
+    return result;
+  };
+  auto include = [&](uint32_t rows) { const auto names = kernels(rows); warmed.insert(names.begin(), names.end()); };
+  include(SPLASH_PREFILL_TOKEN_BUDGET);
+  for (uint32_t rows : classes) include(rows);
+  // A resumed prompt can choose a different split count from an empty history.
+  for (uint32_t history : {0U, 1024U, 8192U, 65536U})
+    for (uint32_t rows = 1; rows <= SPLASH_PREFILL_TOKEN_BUDGET; ++rows) {
+      const auto names = kernels(rows, history);
+      require(std::includes(warmed.begin(), warmed.end(), names.begin(), names.end()),
+              "relative attention prefill kernel is absent from warmup classes");
+    }
 }
 
 void cpuBf16ExpertsConfiguration() {
@@ -338,6 +425,9 @@ void invalidLookupsAndContextEdges() {
 
 int main() {
   try {
+    prefillClassesFollowPlans();
+    floatPrefillClassesFollowSegments();
+    for (uint32_t family : {9U, 10U}) relativePrefillClassesCoverKernels(family);
     cpuBf16ExpertsConfiguration();
     baselinePlans();
     ggufMoePlans();

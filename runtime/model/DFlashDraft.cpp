@@ -148,6 +148,20 @@ DFlashDraft::DFlashDraft(const DFlashDraftWeights &weights,
       selector_(weights.layout.vocabularySize),
       contextKvProjections_(contextKvRows(backend, weights)) {}
 
+std::vector<std::pair<uint32_t, uint32_t>> DFlashDraft::prefillFloatProjections() const {
+  std::vector<std::pair<uint32_t, uint32_t>> result;
+  const auto include = [&](const ops::Projection &projection) {
+    for (const ops::QuantizedSegment &segment : projection.blocks().segments) {
+      if (!segment.isFloat()) continue;
+      const auto key = std::pair{segment.outputSize, segment.formatId};
+      if (std::find(result.begin(), result.end(), key) == result.end()) result.push_back(key);
+    }
+  };
+  include(weights_.contextProjection);
+  for (const ops::Projection &projection : contextKvProjections_) include(projection);
+  return result;
+}
+
 void DFlashDraft::addSelection(
     metal::CommandGraph &graph, const ops::DraftSelectorBuffers &buffers,
     std::span<const uint32_t> anchors,

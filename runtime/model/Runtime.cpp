@@ -1760,6 +1760,68 @@ struct Runtime::Impl {
     return {entry.tokens, [&entry](uint64_t logical) { return ropePosition(entry, logical); }};
   }
 
+  // Prepare the prefill pipelines after the longest history this target can
+  // serve without submitting the graph. Attention plans may select different
+  // kernels for a long history even when the row count is unchanged.
+  void prepareLongestPrefill(Request &entry, uint32_t rows) {
+    const uint32_t context = geometry.target.contextTokens();
+    if (!rows || rows > kPrefillRows || rows > context)
+      throw std::invalid_argument("invalid longest-history prefill rows");
+    const uint32_t history = context - rows;
+    const uint32_t stride = (rows + kTileRows - 1) / kTileRows * kTileRows;
+    const uint32_t pageEntries =
+        (context + kv::kPageTokens - 1) / kv::kPageTokens;
+    std::vector<uint32_t> tokens(context);
+    // This graph is compiled but never submitted: absent pages make an
+    // accidental history read fail, and an empty read set avoids starting
+    // the KV history stream while addPrefill builds the dispatches.
+    MetalBuffer pageTable = backend.allocateBuffer(
+        uint64_t{pageEntries} * sizeof(SplashKvPage), BufferStorage::Shared,
+        "longest-history prefill page table");
+    SplashKvPage *const entries =
+        contents<SplashKvPage>(pageTable, "prefill page table");
+    std::fill(entries, entries + pageEntries, SPLASH_KV_PAGE_ABSENT);
+    QwenTargetRequest request = targetRequest(entry);
+    request.tokens = tokens;
+    const GdnParityBuffers &in = states.current(entry.stateLane);
+    const GdnParityBuffers &out = states.next(entry.stateLane);
+    const QwenTargetPrefillSequence sequence{
+        .lane = 0,
+        .rowBegin = 0,
+        .rows = rows,
+        .tokens = std::span(tokens).subspan(history),
+        .request = std::move(request),
+        .attentionStride = stride,
+        .queryOffset = 0,
+        .kvOffset = 0,
+        .chunk = ops::PagedAttention::prefillParams(history, rows, stride,
+                                                    pageEntries),
+        .pageTable = pageTable,
+        // The lane's real index table: a block-sparse attention binds it
+        // whatever its contents, and the graph is never submitted.
+        .indexTable = laneTables(entry.stateLane).index,
+        .convolutionIn = in.convolutionLayers,
+        .convolutionOut = out.convolutionLayers,
+        .recurrentIn = in.recurrentLayers,
+        .recurrentOut = out.recurrentLayers,
+        .auxiliaryIn = in.auxiliary,
+        .auxiliaryOut = out.auxiliary};
+    const QwenTargetPrefillChunk chunk{
+        prefillBuffers(*prefillArena, 0), std::span(&sequence, 1), rows,
+        nullptr};
+    CommandGraph graph;
+    SpilledKvReads reads;
+    // The ANE splits are left out: a projection's command starts at layer 0
+    // and hands its work off between commands (AneProjection::beginLayer), so
+    // it runs its own warmup steps (optionalPrefillRows) rather than inside
+    // this graph of the whole model's layers. What this graph warms are the
+    // history-dependent GPU kernels the chunk's rows and history select.
+    static_cast<void>(targetModel->addPrefill(
+        graph, std::span(&chunk, 1), kvPages, reads,
+        {0, geometry.target.layers}, nullptr, nullptr, nullptr, nullptr));
+    backend.preparePipelines(graph.dispatches());
+  }
+
   // The states a sequence of `rows` rows captures inside them, in their
   // reservations' cells; one at its end is the cell the sequence writes.
   static std::vector<QwenTargetStateCapture> insideStateCaptures(std::span<const PrefillStateCapture> captures,
@@ -3787,31 +3849,87 @@ void Runtime::prepareWarmupDecode(uint64_t requestId, uint32_t anchor) {
   entry.generatedTokens = 0;
 }
 
-WarmupStepResult Runtime::warmupPrefill(uint32_t rows) {
-  if (!rows || rows > kPrefillRows)
-    throw std::invalid_argument("invalid prefill warmup row count");
-  WarmupStepResult result = warmupPrefillOnce(
-      rows, std::numeric_limits<uint64_t>::max() - 100);
-  // A request's opening chunk of a row count the maximum prefill above does
-  // not cover pays for that shape once, on the Neural Engine's function of
-  // those rows and the GPU's kernels beside it: on an M3 Max the first
-  // request after a start timed 4.5 s against 1.6 s for the same request
-  // later, which reads as a slow first prompt. Warming the shapes a short
-  // prompt opens with takes that off the first request; a shape this plan
-  // cannot hold is left to serving rather than failing the start.
-  if (rows == kPrefillRows) {
-    uint64_t id = std::numeric_limits<uint64_t>::max() - 120;
-    for (const uint32_t shape : {128u, 512u, 1024u}) {
-      try {
-        static_cast<void>(warmupPrefillOnce(shape, id--));
-      } catch (const std::exception &) {
-      }
-    }
+std::vector<uint32_t> Runtime::prefillRowClasses() const {
+  std::optional<ops::MoeShape> moe;
+  if (impl_->geometry.target.ffnKind == QwenFfnKind::SparseMoe)
+    moe = impl_->geometry.target.moeShape();
+  auto floatSegments = impl_->geometry.target.prefillFloatSegments;
+  if (impl_->draftModel) {
+    const auto draftSegments = impl_->draftModel->prefillFloatProjections();
+    floatSegments.insert(floatSegments.end(), draftSegments.begin(), draftSegments.end());
+    std::sort(floatSegments.begin(), floatSegments.end());
+    floatSegments.erase(std::unique(floatSegments.begin(), floatSegments.end()), floatSegments.end());
+  }
+  return std::visit([&](const auto &layout) {
+    const auto variants = layout.relativeAttention();
+    return impl_->operators.prefillRowClasses(moe, variants, impl_->geometry.target.kvLayout, floatSegments);
+  }, impl_->geometry.layout);
+}
+
+std::vector<uint32_t> Runtime::optionalPrefillRows() const {
+  if (!impl_->aneFfn && !impl_->aneMixerQkv && !impl_->aneMixerGdn && !impl_->aneMixerOut)
+    return {};
+  // Only the Neural Engine functions a chunk's rows pick: its FFN's program
+  // step and each split projection's rows. The GPU's tiles and staging rows
+  // those chunks take are prefill classes already (prefillRowClasses), and a
+  // key that held them added a step for every tile transition on top of them.
+  std::vector<uint32_t> result;
+  std::vector<uint32_t> previous;
+  for (uint32_t rows = 1; rows < ExecutionLimits::prefillTokenBudget; ++rows) {
+    std::vector<uint32_t> key;
+    if (impl_->aneFfn && impl_->aneFfn->splits(rows))
+      key.push_back((rows + ops::AneFfn::kProgramStep - 1) / ops::AneFfn::kProgramStep);
+    else
+      key.push_back(0);
+    for (const auto *projection : {impl_->aneMixerQkv, impl_->aneMixerGdn, impl_->aneMixerOut})
+      key.push_back(projection && projection->splits(rows) ? projection->aneRows(rows) : 0);
+    if ((key != previous && std::any_of(key.begin(), key.end(), [](uint32_t value) { return value != 0; })) ||
+        rows == 128 || rows == 512 || rows == 1024)
+      result.push_back(rows);
+    previous = std::move(key);
   }
   return result;
 }
 
-WarmupStepResult Runtime::warmupPrefillOnce(uint32_t rows, uint64_t id) {
+WarmupStepResult Runtime::warmupPrefill(uint32_t rows) {
+  if (!rows || rows > kPrefillRows)
+    throw std::invalid_argument("invalid prefill warmup row count");
+  return warmupPrefillOnce(rows, std::numeric_limits<uint64_t>::max() - 100, true);
+}
+
+WarmupStepResult Runtime::warmupPrefillRowsOnly(uint32_t rows) {
+  if (!rows || rows > kPrefillRows)
+    throw std::invalid_argument("invalid prefill warmup row count");
+  return warmupPrefillOnce(rows, std::numeric_limits<uint64_t>::max() - 100, false);
+}
+
+WarmupStepResult Runtime::prepareWarmupPrefillHistory(uint32_t rows) {
+  if (!rows || rows > kPrefillRows)
+    throw std::invalid_argument("invalid longest-history prefill row count");
+  constexpr uint64_t id = std::numeric_limits<uint64_t>::max() - 122;
+  std::vector<uint32_t> prompt(rows, 0);
+  ModelRequest request;
+  request.id = id;
+  request.prompt = prompt;
+  request.maxNewTokens = 16;
+  beginColdRequest(request, 0);
+  try {
+    const auto started = AwakeClock::now();
+    impl_->prepareLongestPrefill(impl_->request(id), rows);
+    const double wallSeconds =
+        std::chrono::duration<double>(AwakeClock::now() - started).count();
+    end(id);
+    return {"prepared real " + std::to_string(rows) +
+                "-row longest-history prefill pipelines",
+            wallSeconds, {}};
+  } catch (...) {
+    end(id);
+    throw;
+  }
+}
+
+WarmupStepResult Runtime::warmupPrefillOnce(uint32_t rows, uint64_t id,
+                                            bool prepareHistory) {
   double wallSeconds = 0.0, hostSeconds = 0.0;
   std::vector<WarmupLaneResult> lanes;
   std::vector<uint32_t> warmupPrompt(rows, 0);
@@ -3840,6 +3958,8 @@ WarmupStepResult Runtime::warmupPrefillOnce(uint32_t rows, uint64_t id) {
     }
     lanes.push_back({std::move(result[0]), impl_->request(id).pendingToken,
                      impl_->states.metadata(0).lengths.targetTokens});
+    if (prepareHistory)
+      impl_->prepareLongestPrefill(impl_->request(id), rows);
     end(id);
   } catch (...) {
     end(id);

@@ -19,6 +19,11 @@ namespace {
 constexpr auto kMemoryReleaseWait = std::chrono::seconds(2);
 constexpr auto kMemoryReleasePoll = std::chrono::milliseconds(100);
 
+// A start announces at most this many warmup steps, however many prefill
+// classes a model's rows and device select: past it the classes after the
+// first ones share a step.
+constexpr uint32_t kMaximumWarmupSteps = 17;
+
 RuntimeBootstrapReport reportForPlan(const EngineMemoryPlan &plan) {
   RuntimeBootstrapReport report;
   report.budgetDescription = plan.breakdown().describe();
@@ -185,9 +190,32 @@ RuntimeBootstrapReport RuntimeBootstrap::requireWarmupAndAnnounce(
       (budget.dynamicBudgetBytes -
        kvRunwayPages(budget.kvExtentPages) * budget.kvPageBytes) /
           budget.laneStateBytes));
-  // The maximum prefill, every decode width (a width the budget cannot hold
-  // is announced as skipped), the composite restore and the memory audit.
-  const uint32_t totalSteps = 1 + budget.maximumBatchWidth + 2;
+  const auto promptShapes = modelRuntime.prefillRowClasses();
+  auto optionalShapes = modelRuntime.optionalPrefillRows();
+  std::erase_if(optionalShapes, [&](uint32_t rows) {
+    return rows == model::ExecutionLimits::prefillTokenBudget ||
+           std::find(promptShapes.begin(), promptShapes.end(), rows) != promptShapes.end();
+  });
+  std::sort(optionalShapes.begin(), optionalShapes.end());
+  optionalShapes.erase(std::unique(optionalShapes.begin(), optionalShapes.end()), optionalShapes.end());
+  const bool separateHistoryPreparation = modelRuntime.separatesPrefillHistoryPreparation();
+  // The Neural Engine's shapes are one best-effort step: they warm a split's
+  // functions, not the prefill classes a prompt opens with.
+  const uint32_t fixedSteps =
+      1 + budget.maximumBatchWidth + 1 + (optionalShapes.empty() ? 0 : 1);
+  const uint32_t perClass = separateHistoryPreparation ? 2 : 1;
+  // A start announces at most this many steps. A model whose classes do not
+  // fit warms the classes after the first ones in one step of their own
+  // rather than dropping them: the work stays, its count does not grow.
+  const uint32_t limit = kMaximumWarmupSteps;
+  uint32_t individual = static_cast<uint32_t>(promptShapes.size());
+  if (fixedSteps + individual * perClass > limit) {
+    individual = fixedSteps + 1 + perClass > limit ? 0 : (limit - fixedSteps - 1) / perClass;
+    individual = std::min<uint32_t>(individual, static_cast<uint32_t>(promptShapes.size()));
+  }
+  const bool aggregatedPrefill = individual < promptShapes.size();
+  const uint32_t totalSteps = std::min(
+      limit, fixedSteps + individual * perClass + (aggregatedPrefill ? 1 : 0));
   uint32_t step = 0;
   auto announce = [&](std::string_view name, std::string_view note = {}) {
     logLine("Warming up · ", ++step, " of ", totalSteps, " steps · ", name,
@@ -204,6 +232,8 @@ RuntimeBootstrapReport RuntimeBootstrap::requireWarmupAndAnnounce(
     } catch (const metal::MetalAllocationError &error) {
       if (optional) {
         status = WarmupStepStatus::MemoryLimited;
+        logLine("Warmup ", name.empty() ? runtimeBootstrapStageName(stage) : name,
+                " skipped: memory allocation failed: ", error.what());
         return model::WarmupStepResult{};
       }
       report.resourceFailure = resourceAllocationFailure(error.failure());
@@ -238,6 +268,67 @@ RuntimeBootstrapReport RuntimeBootstrap::requireWarmupAndAnnounce(
   nativeLoop.observePrefill(model::ExecutionLimits::prefillTokenBudget,
                            maximumPrefill.wallSeconds * 1000.0, maximumPrefill.hostSeconds * 1000.0);
   report.warmup.maximumPrefillDetail = maximumPrefill.detail;
+  const auto historyPrep = [&](uint32_t rows) {
+    WarmupStepStatus historyStatus = WarmupStepStatus::Pending;
+    run(RuntimeBootstrapStage::MaximumPrefill, historyStatus,
+        [&] { return modelRuntime.prepareWarmupPrefillHistory(rows); }, false,
+        "prefill_history_" + std::to_string(rows));
+  };
+  for (uint32_t index = 0; index < individual; ++index) {
+    const uint32_t rows = promptShapes[index];
+    WarmupStepStatus status = WarmupStepStatus::Pending;
+    run(RuntimeBootstrapStage::MaximumPrefill, status,
+        [&] {
+          return separateHistoryPreparation
+                     ? modelRuntime.warmupPrefillRowsOnly(rows)
+                     : modelRuntime.warmupPrefill(rows);
+        }, false, "prefill_" + std::to_string(rows));
+    // The longest-history graph of a class the prompt opens with: its
+    // attention plans may pick kernels only a long history does.
+    if (separateHistoryPreparation) historyPrep(rows);
+  }
+  if (aggregatedPrefill) {
+    WarmupStepStatus status = WarmupStepStatus::Pending;
+    run(RuntimeBootstrapStage::MaximumPrefill, status,
+        [&] {
+          model::WarmupStepResult total;
+          for (size_t index = individual; index < promptShapes.size(); ++index) {
+            const uint32_t rows = promptShapes[index];
+            const model::WarmupStepResult one = modelRuntime.warmupPrefillRowsOnly(rows);
+            total.wallSeconds += one.wallSeconds;
+            total.hostSeconds += one.hostSeconds;
+            if (!separateHistoryPreparation) continue;
+            const model::WarmupStepResult history = modelRuntime.prepareWarmupPrefillHistory(rows);
+            total.wallSeconds += history.wallSeconds;
+            total.hostSeconds += history.hostSeconds;
+          }
+          total.detail = "prefill classes from " + std::to_string(promptShapes[individual]) + " rows";
+          return total;
+        },
+        false, "prefill_shapes");
+  }
+  if (!optionalShapes.empty()) {
+    WarmupStepStatus status = WarmupStepStatus::Pending;
+    run(RuntimeBootstrapStage::MaximumPrefill, status,
+        [&] {
+          model::WarmupStepResult total;
+          for (const uint32_t rows : optionalShapes) {
+            try {
+              const model::WarmupStepResult one = modelRuntime.warmupPrefill(rows);
+              total.wallSeconds += one.wallSeconds;
+              total.hostSeconds += one.hostSeconds;
+            } catch (const std::exception &error) {
+              // A shape this Mac cannot hold is left to serving, as every
+              // optional shape is.
+              logLine("Warmup prefill_", rows, " skipped: ", error.what());
+            }
+          }
+          total.detail = "Neural Engine shapes " + std::to_string(optionalShapes.front()) + " to " +
+                         std::to_string(optionalShapes.back());
+          return total;
+        },
+        true, "ane_shapes");
+  }
   for (uint32_t width = 1;
        width <= budget.maximumBatchWidth; ++width) {
     if (width > affordableWidth ||
@@ -256,7 +347,7 @@ RuntimeBootstrapReport RuntimeBootstrap::requireWarmupAndAnnounce(
       report.warmup.compositeStateRestore,
       [&] { return modelRuntime.warmupCompositeStateRestore(); }, true);
 
-  announce("memory_audit");
+  logLine("Auditing memory");
   ActualMemoryReport actual;
   try {
     actual = memoryReporter();

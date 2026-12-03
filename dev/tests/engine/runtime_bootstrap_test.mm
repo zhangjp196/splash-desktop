@@ -109,7 +109,7 @@ ActualMemoryReport validActual(const EngineMemoryPlan &plan) {
 
 class Executor final : public model::RuntimeModel {
 public:
-  explicit Executor(int throwingStep = -1) : throwingStep_(throwingStep) {}
+  explicit Executor(int throwingStep = -10000) : throwingStep_(throwingStep) {}
 
   StateAdmission begin(const ModelRequest &) override {
     return {0, StateFailure::None};
@@ -154,11 +154,16 @@ public:
   }
   void end(uint64_t) override {}
 
+  std::vector<uint32_t> prefillRowClasses() const override { return {1, 9, 129}; }
+  std::vector<uint32_t> optionalPrefillRows() const override { return extraRows; }
   model::WarmupStepResult warmupPrefill(uint32_t rows) override {
     if (!rows || rows > model::ExecutionLimits::prefillTokenBudget)
       throw std::invalid_argument("invalid prefill warmup rows");
-    lastPrefillRows = rows;
-    return warmup(0);
+    if (rows == model::ExecutionLimits::prefillTokenBudget) {
+      lastPrefillRows = rows;
+      return warmup(0);
+    }
+    return warmup(-static_cast<int>(rows));
   }
   model::WarmupStepResult warmupDecodeBatch(uint32_t width) override {
     if (width < 1 || width > model::ExecutionLimits::maximumBatchWidth) {
@@ -177,6 +182,7 @@ public:
   }
 
   std::vector<int> calls;
+  std::vector<uint32_t> extraRows;
   uint32_t lastPrefillRows = 0;
   std::function<void(int, model::WarmupStepResult &)> warmupHook;
 
@@ -192,12 +198,12 @@ private:
     return result;
   }
 
-  int throwingStep_ = -1;
+  int throwingStep_ = -10000;
 };
 
 class Harness final {
 public:
-  explicit Harness(int throwingStep = -1, bool failReadyWrite = false)
+  explicit Harness(int throwingStep = -10000, bool failReadyWrite = false)
       : backing_(16, 4096, 4), pool_(backing_, 16),
         resources_(pool_, nullptr, nullptr),
         executor_(throwingStep),
@@ -248,8 +254,8 @@ void testAllNativeWarmupsPrecedeReady() {
   require(report.stage == RuntimeBootstrapStage::Ready && report.memoryAudit.valid &&
               events.size() == 1 && std::holds_alternative<protocol::ReadyEvent>(events.front()),
           "successful native bootstrap was incomplete");
-  require(harness.executor().calls == std::vector<int>({0, 1, 2, 3, 4, 5}),
-          "bootstrap did not warm fixed prefill and B1/B2/B3/B4 in order");
+  require(harness.executor().calls == std::vector<int>({0, -1, -9, -129, 1, 2, 3, 4, 5}),
+          "bootstrap did not warm prompt shapes and B1/B2/B3/B4 in order");
   require(harness.executor().lastPrefillRows == model::ExecutionLimits::prefillTokenBudget,
           "bootstrap memory warmup did not explicitly use maximum prefill rows");
   require(report.warmup.decodeBatches[2] == WarmupStepStatus::Complete,
@@ -273,6 +279,31 @@ void requireReadyWithoutReducingConcurrency(
           "startup budget permanently reduced the advertised concurrency");
 }
 
+void testOptionalPrefillClasses() {
+  const auto plan = memoryPlan();
+  Harness harness;
+  harness.executor().extraRows = {512, 129, 128, 512, 1024};
+  harness.executor().warmupHook = [](int step, model::WarmupStepResult &) {
+    if (step == -512) throw metal::MetalAllocationError("optional ANE allocation denial");
+  };
+  const auto report = warmup(harness, plan);
+  requireReadyWithoutReducingConcurrency(harness, report);
+  require(harness.executor().calls == std::vector<int>({0, -1, -9, -129, -128, -512, -1024, 1, 2, 3, 4, 5}),
+          "optional prefill classes were not deduplicated or continued after allocation failure");
+  Harness failing;
+  failing.executor().extraRows = {128};
+  failing.executor().warmupHook = [](int step, model::WarmupStepResult &) {
+    if (step == -128) throw std::runtime_error("optional ANE execution failed");
+  };
+  try {
+    static_cast<void>(warmup(failing, plan));
+    throw std::runtime_error("optional prefill execution failure announced ready");
+  } catch (const RuntimeBootstrapError &error) {
+    require(error.report().stage == RuntimeBootstrapStage::MaximumPrefill && failing.output().empty(),
+            "optional prefill execution failure was hidden");
+  }
+}
+
 void testBudgetLimitedWarmupKeepsRuntimeConcurrency() {
   const auto complete = memoryPlan().breakdown();
   for (uint32_t width : {1U, 2U, 3U}) {
@@ -290,7 +321,7 @@ void testBudgetLimitedWarmupKeepsRuntimeConcurrency() {
     Harness harness;
     const auto report = warmup(harness, plan);
     requireReadyWithoutReducingConcurrency(harness, report);
-    std::vector<int> expected{0};
+    std::vector<int> expected{0, -1, -9, -129};
     for (uint32_t lane = 1; lane <= width; ++lane)
       expected.push_back(static_cast<int>(lane));
     expected.push_back(5);
@@ -312,7 +343,7 @@ void testBudgetLimitedWarmupKeepsRuntimeConcurrency() {
 
 void testOptionalAllocationFailuresAreMemoryLimited() {
   const EngineMemoryPlan plan = memoryPlan();
-  for (int deniedWidth : {-1, 2, 3, 4}) {
+  for (int deniedWidth : {2, 3, 4}) {
     for (bool denyRestore : {false, true}) {
       Harness harness;
       harness.executor().warmupHook = [&](int step, model::WarmupStepResult &) {
@@ -322,7 +353,7 @@ void testOptionalAllocationFailuresAreMemoryLimited() {
       const auto report = warmup(harness, plan);
       requireReadyWithoutReducingConcurrency(harness, report);
       const uint32_t completedWidth = deniedWidth < 0 ? 4 : deniedWidth - 1;
-      std::vector<int> expected{0};
+      std::vector<int> expected{0, -1, -9, -129};
       for (uint32_t width = 1; width <= completedWidth; ++width)
         expected.push_back(static_cast<int>(width));
       if (deniedWidth >= 0)
@@ -340,6 +371,39 @@ void testOptionalAllocationFailuresAreMemoryLimited() {
                   (denyRestore ? WarmupStepStatus::MemoryLimited
                                : WarmupStepStatus::Complete),
               "restore allocation denial was reported as a measured success");
+    }
+  }
+}
+
+void testPromptShapeFailuresAreNotHidden() {
+  const EngineMemoryPlan plan = memoryPlan();
+  {
+    Harness harness;
+    harness.executor().warmupHook = [](int step, model::WarmupStepResult &) {
+      if (step == -129)
+        throw metal::MetalAllocationError("injected allocation denial");
+    };
+    try {
+      static_cast<void>(warmup(harness, plan));
+      throw std::runtime_error("allocation-limited prompt class announced ready");
+    } catch (const RuntimeBootstrapError &error) {
+      require(error.report().stage == RuntimeBootstrapStage::MaximumPrefill && harness.output().empty(),
+              "allocation-limited prompt class did not fail startup");
+    }
+  }
+  {
+    Harness harness;
+    harness.executor().warmupHook = [](int step, model::WarmupStepResult &) {
+      if (step == -129)
+        throw std::runtime_error("injected prompt shape failure");
+    };
+    try {
+      static_cast<void>(warmup(harness, plan));
+      throw std::runtime_error("failed prompt shape announced ready");
+    } catch (const RuntimeBootstrapError &error) {
+      require(error.report().stage == RuntimeBootstrapStage::MaximumPrefill &&
+                  harness.output().empty(),
+              "prompt shape failure was hidden or announced ready");
     }
   }
 }
@@ -509,7 +573,7 @@ void testExceptionsMemoryAndReadyWriteAreFailClosed() {
     }
   }
   {
-    Harness harness(-1, true);
+    Harness harness(-10000, true);
     try {
       static_cast<void>(engine::RuntimeBootstrap::requireWarmupAndAnnounce(
           plan, harness.executor(), [&] { return validActual(plan); },
@@ -589,8 +653,10 @@ int main() {
   try {
     testRuntimeCacheIdentityReportsTheLoadedModel();
     testAllNativeWarmupsPrecedeReady();
+    testOptionalPrefillClasses();
     testBudgetLimitedWarmupKeepsRuntimeConcurrency();
     testOptionalAllocationFailuresAreMemoryLimited();
+    testPromptShapeFailuresAreNotHidden();
     testResourceFailureClassificationSurvivesBootstrap();
     testRequiredWarmupPreservesAllocationFailure();
     testFinalHostPressurePreventsReady();

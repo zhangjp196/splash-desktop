@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <set>
+#include <string>
+#include <tuple>
 #include <stdexcept>
 
 namespace splash::ops {
@@ -67,6 +70,55 @@ MoeConfig ExecutionPlans::moeConfig(MoeShape shape, uint32_t rows, MoePhase phas
 
 MoePlan ExecutionPlans::moePrefill(MoeShape shape, uint32_t rows) const {
   return MoE::prefillPlan(shape, rows, moeConfig(shape, rows, MoePhase::Prefill));
+}
+
+std::vector<uint32_t> ExecutionPlans::prefillRowClasses(
+    std::optional<MoeShape> moe, std::span<const RelativeAttentionVariant> relative,
+    kv::Layout layout, std::span<const std::pair<uint32_t, uint32_t>> floatSegments) const {
+  auto relativeKernels = [&](uint32_t rows) {
+    std::set<std::string> kernels;
+    if (relative.empty()) return kernels;
+    const uint32_t pages = (rows + kv::kPageTokens - 1) / kv::kPageTokens;
+    const std::array sequence{Inkling2ChunkedPrefillParams(
+        PagedAttention::chunkParams(0, rows, pages * kv::kPageTokens, pages))};
+    for (const auto &variant : relative) {
+      const auto plan = RelativeAttention::plan(sequence, layout, calibration_,
+          linear_.int8Activations(), RelativeAttention::sequenceWorkspace(layout), variant);
+      for (const auto &dispatch : plan.dispatches()) {
+        if (plan.direct(dispatch)) kernels.insert(plan.directPipeline());
+        else {
+          kernels.insert(plan.splitPipeline());
+          kernels.insert(plan.reducePipeline());
+        }
+      }
+    }
+    return kernels;
+  };
+  std::set<std::string> warmed = relativeKernels(SPLASH_PREFILL_TOKEN_BUDGET);
+  std::vector<uint32_t> first;
+  std::tuple<LinearTile, uint32_t, MoeExpertTile, FloatTile> last{};
+  for (uint32_t rows = 1; rows <= SPLASH_PREFILL_TOKEN_BUDGET; ++rows) {
+    const auto linear = linear_.plan(LinearWorkload{{GGUF_TILE_COLUMNS, GGUF_TILE_COLUMNS}, rows,
+                                                    LinearPhase::Prefill, LinearEpilogue::None});
+    const auto tile = linear.configuration().tile;
+    const auto config = moe ? moeConfig(*moe, rows, MoePhase::Prefill) : MoeConfig{};
+    const auto key = std::tuple{tile, tile == LinearTile::GgufPrefill ? 0u : linear.storageRows(),
+                                config.expertTile, config.ggufRouterTile};
+    const auto kernels = relativeKernels(rows);
+    const bool floatTransition = rows > 1 && std::ranges::any_of(floatSegments, [&](const auto &segment) {
+      const auto [outputSize, formatId] = segment;
+      return linear_.ggufFloatTile(rows, outputSize, formatId) !=
+             linear_.ggufFloatTile(rows - 1, outputSize, formatId);
+    });
+    if (first.empty() || key != last || floatTransition ||
+        !std::includes(warmed.begin(), warmed.end(), kernels.begin(), kernels.end())) {
+      first.push_back(rows);
+      warmed.insert(kernels.begin(), kernels.end());
+    }
+    last = key;
+  }
+  if (!first.empty() && first.back() == SPLASH_PREFILL_TOKEN_BUDGET) first.pop_back();
+  return first;
 }
 
 MoePlan ExecutionPlans::moeDecode(MoeShape shape, uint32_t lanes) const {
