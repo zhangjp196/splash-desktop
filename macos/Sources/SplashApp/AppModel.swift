@@ -3,6 +3,35 @@ import Combine
 import Darwin
 import Foundation
 
+/// Preserve a UTF-8 character split across pipe reads, including the middle
+/// dots in native startup messages. The handler may run off the main thread.
+private final class LogUTF8Decoder {
+    private let lock = NSLock()
+    private var pending = Data()
+
+    func decode(_ data: Data) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        pending.append(data)
+        if let text = String(data: pending, encoding: .utf8) {
+            pending.removeAll(keepingCapacity: true)
+            return text
+        }
+        // UTF-8 uses at most four bytes per character. Keep a possible
+        // incomplete suffix for the next read; replace genuinely invalid bytes.
+        for suffix in 1...min(3, pending.count) {
+            let prefix = pending.dropLast(suffix)
+            if let text = String(data: prefix, encoding: .utf8) {
+                pending = Data(pending.suffix(suffix))
+                return text
+            }
+        }
+        let text = String(decoding: pending, as: UTF8.self)
+        pending.removeAll(keepingCapacity: true)
+        return text
+    }
+}
+
 /// Owns the server subprocess and the settings the control panel edits.
 /// The app starts the bundled Python server, streams its output, watches `/status`, and
 /// opens the conversation in the web browser.
@@ -60,6 +89,8 @@ final class AppModel: ObservableObject {
         get { liveEngine.live }
         set { liveEngine.live = newValue }
     }
+    /// Startup progress from the launched process's log, before /status exists.
+    var loadingProgress: ModelLoadingProgress? { liveEngine.loadingProgress }
     var contextTokens: Int? {
         get { liveEngine.contextTokens }
         set { liveEngine.contextTokens = newValue }
@@ -897,9 +928,12 @@ final class AppModel: ObservableObject {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
+        let decoder = LogUTF8Decoder()
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            guard !data.isEmpty else { return }
+            let text = decoder.decode(data)
+            guard !text.isEmpty else { return }
             Task { @MainActor in self?.append(text) }
         }
         process.terminationHandler = { [weak self] finished in
@@ -915,11 +949,13 @@ final class AppModel: ObservableObject {
         }
         self.process = process
         phase = .starting
+        liveEngine.loadingProgress = ModelLoadingProgress(phase: .loading)
         runningConfigID = activeConfigID
         liveEngine.pollStatus()
     }
 
     func stop() {
+        liveEngine.loadingProgress = nil
         if let process, process.isRunning {
             phase = .stopping
             stopping = true
@@ -968,7 +1004,7 @@ final class AppModel: ObservableObject {
     /// A server a previous session left running is taken over on launch: the
     /// header shows it ready with a working Stop, and the live panel reads it.
     func detectRunningServer() async {
-        guard let snapshot = await liveEngine.statusFetcher.fetch(port: global.port),
+        guard let snapshot = await liveEngine.statusFetcher.fetch(port: global.port, apiKey: global.apiKey),
               snapshot.status["maximum_context_tokens"] is Int else { return }
         foreignPID = servePID(port: global.port)
         if let tokens = snapshot.status["maximum_context_tokens"] as? Int {
@@ -1098,6 +1134,9 @@ final class AppModel: ObservableObject {
         logPartial = ""
         if let cut = incoming.lastIndex(of: "\n") {
             let head = incoming[incoming.startIndex..<cut]
+            for line in head.split(separator: "\n", omittingEmptySubsequences: false) {
+                liveEngine.observeStartupLine(String(line))
+            }
             logPartial = String(incoming[incoming.index(after: cut)...])
             // A lone newline closes an empty line, and blank lines are
             // kept: the transcript should read as the server wrote it.

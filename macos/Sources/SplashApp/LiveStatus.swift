@@ -6,15 +6,91 @@ import Foundation
 /// app model because the panels take them as plain inputs — the equatable
 /// cards compare these values, not the model that holds them.
 
+/// Startup messages describe the current operation, not completed work. Weight
+/// loading has no byte count; warmup announces each step before executing it.
+struct ModelLoadingProgress: Equatable {
+    enum Phase: Equatable { case loading, preparing, warmingUp }
+
+    var phase: Phase
+    var currentStep: Int?
+    var totalSteps: Int?
+    var stepName: String?
+
+    /// The known completed steps, excluding the step currently running.
+    var fractionCompleted: Double? {
+        guard let currentStep, let totalSteps, totalSteps > 0 else { return nil }
+        return Double(currentStep - 1) / Double(totalSteps)
+    }
+
+    static func parseWarmupLine(_ line: String) -> ModelLoadingProgress? {
+        let prefix = "Warming up · "
+        // Native log lines normally carry an HH:mm:ss timestamp prefix.
+        guard let start = line.range(of: prefix) else { return nil }
+        let parts = line[start.upperBound...].components(separatedBy: " steps · ")
+        guard parts.count == 2 else { return nil }
+        let counts = parts[0].components(separatedBy: " of ")
+        guard counts.count == 2, let current = Int(counts[0]),
+              let total = Int(counts[1]), total > 0, current > 0, current <= total
+        else { return nil }
+        let name = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        return ModelLoadingProgress(phase: .warmingUp, currentStep: current,
+                                    totalSteps: total, stepName: name)
+    }
+}
+
+/// An individual request reported by newer engines. Missing timestamps and
+/// processed input remain unknown rather than being guessed by the dashboard.
+struct RequestProgress: Identifiable, Equatable {
+    let id: String
+    let status: String
+    let inputTokens: Int
+    let inputProcessedTokens: Int?
+    let outputTokens: Int
+    let outputLimitTokens: Int
+    let submittedAt: Date
+    let startedAt: Date?
+    let finishedAt: Date?
+
+    init?(json: [String: Any]) {
+        guard let id = json["id"] as? String, let status = json["status"] as? String,
+              let inputTokens = json["input_tokens"] as? Int,
+              let outputTokens = json["output_tokens"] as? Int,
+              let outputLimitTokens = json["output_limit_tokens"] as? Int,
+              let submittedAt = (json["submitted_at"] as? NSNumber)?.doubleValue,
+              submittedAt.isFinite else { return nil }
+        self.id = id
+        self.status = status
+        self.inputTokens = inputTokens
+        self.inputProcessedTokens = json["input_processed_tokens"] as? Int
+        self.outputTokens = outputTokens
+        self.outputLimitTokens = outputLimitTokens
+        self.submittedAt = Date(timeIntervalSince1970: submittedAt)
+        func date(_ value: Any?) -> Date? {
+            guard let seconds = (value as? NSNumber)?.doubleValue, seconds.isFinite else { return nil }
+            return Date(timeIntervalSince1970: seconds)
+        }
+        self.startedAt = date(json["started_at"])
+        self.finishedAt = date(json["finished_at"])
+    }
+}
+
 /// What the live panel shows, taken from `/status` on a one-second loop.
 struct LiveStatus: Equatable {
     var updated = false
     var ready = false
+    /// Whether the server returned a cached engine snapshot after a failed probe.
+    var statusStale = false
+    var statusAgeMilliseconds: Double?
     var thermalState: ThermalPressure?
     var modelID: String?
     var contextTokens: Int?
+    /// Lifetime averages reported by the engine.
     var decodeTokensPerSecond: Double?
     var prefillTokensPerSecond: Double?
+    /// Aggregate tokens per wall-clock second between fresh status samples.
+    var currentDecodeTokensPerSecond: Double?
+    var currentPrefillTokensPerSecond: Double?
     var draftAcceptanceRate: Double?
     /// The installed speculation plan the engine runs: provider, proposal
     /// rows, and why a requested one fell back to none.
@@ -36,6 +112,12 @@ struct LiveStatus: Equatable {
     var peakDecodeTokensPerSecond: Double?
     var peakPrefillTokensPerSecond: Double?
     var peakDraftAcceptanceRate: Double?
+    var activeRequests: [RequestProgress] = []
+    var recentRequests: [RequestProgress] = []
+    /// Nil means an older backend did not provide this information.
+    var requestActiveCount: Int?
+    var requestActiveLimit: Int?
+    var requestRecentLimit: Int?
     var submitted = 0
     var completed = 0
     var failed = 0
@@ -95,6 +177,8 @@ struct LiveStatus: Equatable {
     var thermalScale: Double?
     var pacedWaits: Int?
     var pacedWaitMilliseconds: Double?
+    /// Whole-system CPU utilization during the last host sampling interval.
+    var systemCPUPercent: Double?
 }
 
 /// What the engine appears to be doing right now, inferred from the counters

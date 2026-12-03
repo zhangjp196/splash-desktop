@@ -7,6 +7,8 @@ import queue
 import signal
 import threading
 import time
+import uuid
+from collections import deque
 from dataclasses import dataclass, field, replace
 
 from . import json_codec
@@ -159,6 +161,11 @@ class _JobState:
     shutdown_requested: bool = False
     first_token_batch_tokens: int = 0
     logprobs: list = field(default_factory=list)
+    monitor_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    submitted_at: float = field(default_factory=time.time)
+    started_at: float | None = None
+    input_processed: int | None = None
+    output_tokens: int = 0
 
     def detach(self):
         self.detached = True
@@ -198,6 +205,7 @@ class NativeBackend:
         # budget, so the engine can end a repeated cycle early.
         self.loop_guard = loop_guard
         self.active = {}
+        self.recent_requests = deque(maxlen=64)
         self.closing = False
         self.lock = threading.RLock()
         self.status_snapshot = None
@@ -591,6 +599,15 @@ class NativeBackend:
             transport_ready = not self.closing and self.runtime.ready
             engine_error = self.engine_error
             stopped = self.fatal_error is not None
+            active = list(self.active.values())
+            snapshot["requests"] = {
+                **snapshot.get("requests", {}),
+                "active": [self._request_snapshot(state) for state in active[:128]],
+                "active_count": len(active),
+                "active_limit": 128,
+                "recent": list(reversed(self.recent_requests)),
+                "recent_limit": self.recent_requests.maxlen,
+            }
         snapshot["transport"] = {
             "ready": transport_ready,
             "recovering": not self.closing and not stopped and not transport_ready,
@@ -607,6 +624,39 @@ class NativeBackend:
         if not transport_ready:
             snapshot["ready"] = False
         return snapshot
+
+    @staticmethod
+    def _request_snapshot(state, status=None, finished_at=None):
+        job = state.job
+        if status is None:
+            status = (
+                "generating"
+                if state.output_tokens
+                else "prefill"
+                if state.started
+                else "queued"
+            )
+        return {
+            "id": state.monitor_id,
+            "status": status,
+            "input_tokens": len(job.prompt_tokens),
+            "input_processed_tokens": state.input_processed,
+            "output_tokens": state.output_tokens,
+            "output_limit_tokens": job.max_new_tokens,
+            "submitted_at": state.submitted_at,
+            "started_at": state.started_at,
+            "finished_at": finished_at,
+        }
+
+    def _finish_request_locked(self, state, status, result=None):
+        if self.active.get(state.job.request_id) is not state:
+            return
+        if result is not None:
+            if status == "completed":
+                state.input_processed = result.prompt_tokens
+            state.output_tokens = result.completion_tokens
+        self.recent_requests.append(self._request_snapshot(state, status, time.time()))
+        self._detach_locked(state)
 
     @staticmethod
     def _mask_provider(job):
@@ -643,7 +693,9 @@ class NativeBackend:
             score_tokens=job.score_tokens,
             generation_prompt_tokens=job.generation_prompt_tokens,
             flags=(
-                job.flags | wire.RequestFlag.LOGPROBS if job.logprobs else job.flags
+                job.flags
+                | wire.RequestFlag.RETURN_PROGRESS
+                | (wire.RequestFlag.LOGPROBS if job.logprobs else wire.RequestFlag(0))
             ),
             top_logprobs=job.top_logprobs,
             bias_tokens=tuple(token for token, _ in job.logit_bias),
@@ -838,7 +890,7 @@ class NativeBackend:
             with self.lock:
                 deliver = not state.detached and not state.terminal_enqueued
                 if deliver:
-                    self._detach_locked(state)
+                    self._finish_request_locked(state, "failed")
             if deliver:
                 refusal = None
                 if isinstance(
@@ -875,6 +927,8 @@ class NativeBackend:
             )
             with self.lock:
                 state.started = True
+                state.started_at = time.time()
+                state.input_processed = event.matched_prompt_tokens
                 job.cache = cache
             record = {
                 "outcome": "started",
@@ -894,18 +948,24 @@ class NativeBackend:
             self.finalizer_queue.put(functools.partial(self._log, record))
             job.events.put(("start", None))
         elif isinstance(event, wire.PromptProgressEvent):
-            job.events.put(
-                (
-                    "progress",
-                    {
-                        "total": len(job.prompt_tokens),
-                        "cache": job.cache.matched_tokens,
-                        "processed": event.processed_tokens,
-                        "time_ms": event.elapsed_micros / 1000.0,
-                    },
+            with self.lock:
+                state.input_processed = event.processed_tokens
+            if job.flags & wire.RequestFlag.RETURN_PROGRESS:
+                job.events.put(
+                    (
+                        "progress",
+                        {
+                            "total": len(job.prompt_tokens),
+                            "cache": job.cache.matched_tokens,
+                            "processed": event.processed_tokens,
+                            "time_ms": event.elapsed_micros / 1000.0,
+                        },
+                    )
                 )
-            )
         elif isinstance(event, wire.TokensEvent):
+            with self.lock:
+                state.input_processed = len(job.prompt_tokens)
+                state.output_tokens = event.sequence_offset + len(event.tokens)
             if job.latency is not None and event.tokens:
                 job.latency.tokens()
             if event.sequence_offset == 0:
@@ -1006,15 +1066,17 @@ class NativeBackend:
             error = self._api_error(unexpected)
         finally:
             with self.lock:
-                shutdown_requested = state.shutdown_requested
-                self._detach_locked(state)
-        if shutdown_requested:
-            # Once close() has claimed an active HTTP request, its public
-            # terminal is deterministic even if the native cancellation and
-            # RuntimeClosed delivery race each other. A completion delivered
-            # before close() acquires the state lock remains a normal result.
-            result = None
-            error = APIError(503, "server is shutting down", "server_shutdown")
+                if state.shutdown_requested:
+                    result = None
+                    error = APIError(503, "server is shutting down", "server_shutdown")
+                status = (
+                    "failed"
+                    if error
+                    else "cancelled"
+                    if result.reason == "cancelled"
+                    else "completed"
+                )
+                self._finish_request_locked(state, status, result)
         self._record(job, result=result, error=error)
         job.events.put(("error", error) if error else ("done", result))
 
@@ -1127,7 +1189,7 @@ class NativeBackend:
                 for state in list(self.active.values()):
                     if state.terminal_enqueued:
                         continue
-                    self._detach_locked(state)
+                    self._finish_request_locked(state, "failed")
                     stranded.append(state)
             for state in stranded:
                 error = APIError(503, "server is shutting down", "server_shutdown")

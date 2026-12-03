@@ -30,7 +30,7 @@ class IgnoreEosTests(unittest.TestCase):
                     choice = json.loads(payload)["choices"][0]
                     self.assertEqual(choice["finish_reason"], "length")
         self.assertEqual(
-            [request.frame.flags for request in runtime.requests],
+            [request.frame.flags & IGNORE_EOS for request in runtime.requests],
             [0, 0, IGNORE_EOS] * 2,
         )
 
@@ -85,7 +85,9 @@ class IgnoreEosTests(unittest.TestCase):
                     "POST", CHAT[0], {**CHAT[1], **fields, "ignore_eos": True}
                 )
                 self.assertEqual(status, 200, payload)
-                self.assertEqual(runtime.requests[-1].frame.flags, IGNORE_EOS)
+                self.assertEqual(
+                    runtime.requests[-1].frame.flags & IGNORE_EOS, IGNORE_EOS
+                )
                 self.assertEqual(
                     runtime.requests[-1].frame.constraint, wire.ConstraintMode.NONE
                 )

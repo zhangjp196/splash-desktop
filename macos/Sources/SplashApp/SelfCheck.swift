@@ -14,6 +14,7 @@ enum SelfCheck {
     /// are headless too.
     static func renderUI() {
         MainActor.assumeIsolated {
+            let renderDirectory = ProcessInfo.processInfo.environment["SPLASH_RENDER_DIR"] ?? "/tmp"
             @MainActor func write<V: View>(_ view: V, width: CGFloat, height: CGFloat, _ name: String) {
                 _ = NSApplication.shared
                 let hosting = NSHostingView(
@@ -31,7 +32,7 @@ enum SelfCheck {
                     print("render \(name): FAIL")
                     return
                 }
-                try? png.write(to: URL(fileURLWithPath: "/tmp/\(name).png"))
+                try? png.write(to: URL(fileURLWithPath: renderDirectory).appendingPathComponent("\(name).png"))
                 print("render \(name): \(png.count) bytes")
             }
 
@@ -75,7 +76,8 @@ enum SelfCheck {
             model.live = LiveStatus(
                 updated: true, ready: true, modelID: "mlx-community/Qwen3.8-27B-4bit",
                 contextTokens: 204800, decodeTokensPerSecond: 42.6,
-                prefillTokensPerSecond: 318.4, draftAcceptanceRate: 0.72,
+                prefillTokensPerSecond: 318.4, currentDecodeTokensPerSecond: 39.2,
+                currentPrefillTokensPerSecond: 302.1, draftAcceptanceRate: 0.72,
                 ttftP50Milliseconds: 210, ttftP95Milliseconds: 480, ttftSamples: 121,
                 itlP50Milliseconds: 28, itlP95Milliseconds: 41, itlSamples: 4096,
                 submitted: 128, completed: 121, failed: 2, cancelled: 5,
@@ -91,8 +93,20 @@ enum SelfCheck {
                 fansAvailable: true, fanSpeeds: [1342, 3197],
                 fanMinimums: [1350, 1458], fanMaximums: [5349, 5777],
                 dutyPercent: 60, thermalScale: 0.75, pacedWaits: 3,
-                pacedWaitMilliseconds: 1234.5
+                pacedWaitMilliseconds: 1234.5, systemCPUPercent: 38
             )
+            if let request = RequestProgress(json: [
+                "id": "example1234567890", "status": "prefill", "input_tokens": 1200,
+                "input_processed_tokens": 650, "output_tokens": 0, "output_limit_tokens": 1024,
+                "submitted_at": Date().timeIntervalSince1970
+            ]) {
+                model.live.activeRequests = [request]
+                model.live.requestActiveCount = 1
+                model.live.requestActiveLimit = 128
+            }
+            write(LoadingProgressPanel(progress: ModelLoadingProgress(
+                phase: .warmingUp, currentStep: 5, totalSteps: 14, stepName: "prefill_33"
+            )), width: 640, height: 110, "loading-progress")
             model.statusUpdatedAt = Date()
             model.decodeHistory = (0..<60).map { 30 + sin(Double($0) / 5) * 12 }
             model.prefillHistory = (0..<60).map { 280 + cos(Double($0) / 7) * 80 }

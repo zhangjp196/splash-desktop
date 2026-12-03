@@ -21,19 +21,9 @@ struct LivePane: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    if !live.updated {
-                        PaneEmpty(
-                            title: L10n.string("live.empty.title"),
-                            systemImage: "waveform.path.ecg",
-                            actionTitle: model.canStart ? L10n.string("start") : nil,
-                            action: model.canStart ? { model.start() } : nil
-                        )
-                        .frame(minHeight: 380)
-                    } else {
-                        tabContent(live)
-                            .id(tab)
-                            .transition(.opacity)
-                    }
+                    tabContent(live)
+                        .id(tab)
+                        .transition(.opacity)
                 }
                 .padding(.bottom, Theme.pagePadding)
                 .frame(maxWidth: Theme.contentWidth, alignment: .leading)
@@ -99,27 +89,13 @@ struct LivePane: View {
     private func tabContent(_ live: LiveStatus) -> some View {
         switch tab {
         case .overview:
-            VStack(alignment: .leading, spacing: 20) {
-                heroes(live)
-                HStack(spacing: 12) {
-                    MemoryPanel(live: live, history: model.memoryHistory)
-                        .equatable()
-                    RateChartPanel(
-                        decode: model.decodeHistory,
-                        prefill: model.prefillHistory
-                    )
-                    .equatable()
-                }
-                .frame(height: 212)
-                ClientsPanel(
-                    clients: model.connectedClients
-                ) {
-                    model.refreshConnectedClients()
-                }
-                .equatable()
-            }
+            dashboard(live)
         case .requests:
             VStack(alignment: .leading, spacing: 20) {
+                if let count = live.requestActiveCount {
+                    RequestProgressPanel(active: live.activeRequests, recent: live.recentRequests,
+                                         activeCount: count, activeLimit: live.requestActiveLimit ?? 0)
+                }
                 MetricSection(
                     title: L10n.string("live.serving"),
                     systemImage: "power",
@@ -144,16 +120,9 @@ struct LivePane: View {
             }
         case .memory:
             VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 12) {
-                    MemoryPanel(live: live, history: model.memoryHistory)
-                        .equatable()
-                    RateChartPanel(
-                        decode: model.decodeHistory,
-                        prefill: model.prefillHistory
-                    )
+                MemoryPanel(live: live, history: model.memoryHistory)
                     .equatable()
-                }
-                .frame(height: 212)
+                    .frame(height: 212)
                 MetricSection(
                     title: L10n.string("live.memory"),
                     systemImage: "memorychip.fill",
@@ -170,6 +139,147 @@ struct LivePane: View {
                 .equatable()
             }
         }
+    }
+
+    // These labels belong to this board; keep both supported interface languages
+    // here so the view does not require changes to the shared resource tables.
+    private func label(_ english: String, _ chinese: String) -> String {
+        let language = L10n.languageOverride ?? Locale.preferredLanguages.first ?? "en"
+        return language.hasPrefix("zh") ? chinese : english
+    }
+
+    private func dashboard(_ live: LiveStatus) -> some View {
+        let available = live.updated && model.isRunning
+        let limit = live.configuredMemoryLimitBytes ?? live.governorLimitBytes
+        let temperature = live.temperatures.map(\.celsius).max()
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                Circle().fill(available && live.ready ? SplashPalette.mint : SplashPalette.amber)
+                    .frame(width: 8, height: 8)
+                Text(model.statusText).font(.system(size: 12, weight: .semibold))
+                if available {
+                    Text("·  \(model.stage.title)").foregroundStyle(SplashPalette.muted)
+                    Spacer()
+                    TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                        let pollDelayed = model.statusUpdatedAt.map { timeline.date.timeIntervalSince($0) > 3 } ?? true
+                        let stale = live.statusStale || pollDelayed
+                        let age = live.statusAgeMilliseconds.map { String(format: "%.1f s", $0 / 1000) }
+                        Text(stale ? label("Data may be stale", "数据可能已过期") + (age.map { " · " + $0 } ?? "") : label("Live", "实时"))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(stale ? SplashPalette.amber : SplashPalette.mint)
+                    }
+                } else {
+                    Spacer()
+                    Text(label("Waiting for live data", "等待实时数据"))
+                        .foregroundStyle(SplashPalette.muted)
+                }
+            }
+            .font(.system(size: 11))
+            .padding(14).glassPanel(radius: 14)
+
+            if model.phase == .starting {
+                LoadingProgressPanel(progress: model.loadingProgress)
+            }
+            if let count = live.requestActiveCount {
+                RequestProgressPanel(active: live.activeRequests, recent: live.recentRequests,
+                                     activeCount: count, activeLimit: live.requestActiveLimit ?? 0)
+            }
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 12)], spacing: 12) {
+                dashboardCard(L10n.string("live.model"), available ? (live.modelID ?? label("Unavailable", "不可用")) : label("Unavailable", "不可用"), "", "cube.fill", SplashPalette.violet)
+                dashboardCard(label("Output speed", "输出速度"), available ? live.currentDecodeTokensPerSecond.map { String(format: "%.1f", $0) } : nil, label("tok/s · sample interval", "tok/s · 采样区间吞吐") + (available ? live.decodeTokensPerSecond.map { String(format: label(" · avg %.1f", " · 累计平均 %.1f"), $0) } ?? "" : ""), "bolt.fill", SplashPalette.mint)
+                dashboardCard(label("Input speed", "输入速度"), available ? live.currentPrefillTokensPerSecond.map { String(format: "%.1f", $0) } : nil, label("tok/s · sample interval", "tok/s · 采样区间吞吐") + (available ? live.prefillTokensPerSecond.map { String(format: label(" · avg %.1f", " · 累计平均 %.1f"), $0) } ?? "" : ""), "arrow.down.to.line", SplashPalette.cyan)
+                dashboardCard("GPU", nil, label("Utilization", "利用率"), "gpu", SplashPalette.blue)
+                dashboardCard(L10n.string("live.physical_memory"), available ? live.physicalBytes.map { bytes($0) } : nil, available && limit != nil ? label("Engine / budget: ", "引擎 / 预算：") + bytes(limit) : label("Engine physical memory", "引擎物理内存"), "memorychip.fill", SplashPalette.blue)
+                dashboardCard(label("Temperature", "温度"), available ? temperature.map { String(format: "%.0f °C", $0) } : nil, label("Hottest reported sensor", "最高传感器读数"), "thermometer.medium", SplashPalette.amber)
+                dashboardCard(label("Power", "功耗"), nil, label("System power", "系统功耗"), "bolt.circle.fill", SplashPalette.amber)
+                dashboardCard("CPU", available ? live.systemCPUPercent.map { String(format: "%.0f%%", $0) } : nil, label("System utilization", "系统整体利用率"), "cpu", SplashPalette.violet)
+                dashboardCard(label("Disk cache", "磁盘缓存"), available ? live.diskUsedBytes.map { bytes($0) } : nil, available && live.diskCapacityBytes != nil ? label("Cache quota: ", "缓存配额：") + bytes(live.diskCapacityBytes) : label("Cache usage", "缓存用量"), "internaldrive.fill", SplashPalette.cyan)
+            }
+
+            HStack(alignment: .top, spacing: 12) {
+                contextCard(live, available: available)
+                activityCard(available: available)
+            }
+            if available {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(label("Output speed · recorded samples", "输出速度 · 已记录样本"))
+                        .font(.headline)
+                    Text(label("Throughput per sample interval, including idle time", "采样区间吞吐，包含空闲时间"))
+                        .font(.system(size: 10)).foregroundStyle(SplashPalette.muted)
+                    Sparkline(values: model.decodeHistory, tint: SplashPalette.mint)
+                        .frame(height: 70)
+                }
+                .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                .glassPanel(radius: 14)
+                ClientsPanel(clients: model.connectedClients) { model.refreshConnectedClients() }
+                    .equatable()
+            }
+        }
+    }
+
+    private func dashboardCard(_ title: String, _ value: String?, _ detail: String, _ icon: String, _ tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(title, systemImage: icon)
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(tint)
+                .lineLimit(1)
+            Text(value ?? label("Unavailable", "不可用"))
+                .font(.system(size: value == nil ? 15 : 20, weight: .bold, design: .rounded))
+                .monospacedDigit().lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(value == nil ? SplashPalette.muted : Color.primary)
+            Text(detail.isEmpty ? " " : detail).font(.system(size: 10))
+                .foregroundStyle(SplashPalette.muted).lineLimit(2)
+        }
+        .frame(maxWidth: .infinity, minHeight: 82, alignment: .topLeading)
+        .padding(15).glassPanel(radius: 14, tint: tint)
+    }
+
+    private func contextCard(_ live: LiveStatus, available: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(L10n.string("live.context"), systemImage: "text.alignleft")
+                .font(.headline)
+            HStack {
+                Text(label("Maximum context", "最大上下文"))
+                Spacer()
+                Text(available ? tokens(live.contextTokens) : label("Unavailable", "不可用"))
+                    .fontWeight(.semibold).monospacedDigit()
+            }
+            HStack {
+                Text(label("Current usage", "当前使用量"))
+                Spacer()
+                Text(label("Unavailable", "不可用"))
+            }
+            .foregroundStyle(SplashPalette.muted)
+        }
+        .font(.system(size: 11))
+        .frame(maxWidth: .infinity, minHeight: 105, alignment: .topLeading)
+        .padding(16).glassPanel(radius: 14)
+    }
+
+    private func activityCard(available: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(L10n.string("overview.recent_activity")).font(.headline)
+            Text(label("Counts observed between status polls", "状态轮询间观察到的请求数量"))
+                .font(.system(size: 10)).foregroundStyle(SplashPalette.muted)
+            if !available || model.recentEvents.isEmpty {
+                Text(available ? L10n.string("overview.no_activity") : label("Unavailable", "不可用"))
+                    .font(.system(size: 11)).foregroundStyle(SplashPalette.muted)
+                    .padding(.vertical, 8)
+            } else {
+                ForEach(Array(model.recentEvents.suffix(4).reversed())) { event in
+                    HStack(spacing: 7) {
+                        Circle().fill(event.kind == .completed ? SplashPalette.mint : SplashPalette.amber)
+                            .frame(width: 6, height: 6)
+                        Text(L10n.string(event.kind == .completed ? "overview.request.completed" : event.kind == .failed ? "overview.request.failed" : "overview.request.cancelled"))
+                        Text("×\(event.count)").monospacedDigit()
+                        Spacer(minLength: 4)
+                        Text(event.date, style: .time).foregroundStyle(SplashPalette.muted)
+                    }.font(.system(size: 10))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 105, alignment: .topLeading)
+        .padding(16).glassPanel(radius: 14)
     }
 
     private func heroes(_ live: LiveStatus) -> some View {

@@ -71,12 +71,9 @@ class PromptProgressTests(unittest.TestCase):
                                 for event in stream
                                 if "prompt_progress" in event
                             ]
-                            self.assertEqual(
-                                bool(
-                                    runtime.requests[0].frame.flags
-                                    & wire.RequestFlag.RETURN_PROGRESS
-                                ),
-                                enabled,
+                            self.assertTrue(
+                                runtime.requests[0].frame.flags
+                                & wire.RequestFlag.RETURN_PROGRESS
                             )
                             self.assertIn(b"plain answer", payload)
                             if not enabled:

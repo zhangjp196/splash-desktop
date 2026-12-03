@@ -307,12 +307,18 @@ struct ChatPane: View {
                 )
             }
         } else if model.phase == .starting || model.phase == .stopping {
-            VStack(spacing: 10) {
-                ProgressView()
-                Text(model.statusText)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+            VStack(spacing: 14) {
+                if model.phase == .starting {
+                    LoadingProgressPanel(progress: model.loadingProgress)
+                        .frame(maxWidth: 420)
+                } else {
+                    ProgressView()
+                    Text(model.statusText)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
             }
+            .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             PaneEmpty(

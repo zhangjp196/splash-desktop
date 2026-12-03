@@ -200,6 +200,85 @@ class NativeBackendContractTests(unittest.TestCase):
             if event[0] in ("done", "error"):
                 return event
 
+    def test_monitor_progress_and_client_opt_in(self):
+        transport, runtime = self.make_transport()
+        job = make_job()
+        transport.submit(job)
+        call = runtime.calls[0]
+        self.assertTrue(call.request.frame.flags & wire.RequestFlag.RETURN_PROGRESS)
+        queued = transport.status()["requests"]["active"][0]
+        self.assertEqual(queued["status"], "queued")
+        self.assertIsNone(queued["input_processed_tokens"])
+        call.emit(wire.StartEvent(call.request_id, 0, 1))
+        call.emit(wire.PromptProgressEvent(call.request_id, 3, 1000))
+        progress = transport.status()["requests"]["active"][0]
+        self.assertEqual(progress["id"], queued["id"])
+        self.assertEqual(progress["input_processed_tokens"], 3)
+        self.assertEqual(job.events.get_nowait()[0], "start")
+        self.assertTrue(job.events.empty())
+        call.emit(wire.TokensEvent(call.request_id, 0, (7, 8)))
+        generating = transport.status()["requests"]["active"][0]
+        self.assertEqual(
+            (
+                generating["status"],
+                generating["input_processed_tokens"],
+                generating["output_tokens"],
+            ),
+            ("generating", 4, 2),
+        )
+        call.complete(result=success_result(call, tokens=(7, 8)))
+        self.terminal(job)
+        requests = transport.status()["requests"]
+        self.assertEqual(requests["active_count"], 0)
+        self.assertEqual(requests["recent"][0]["id"], queued["id"])
+        self.assertEqual(requests["recent"][0]["status"], "completed")
+        self.assertIsNotNone(requests["recent"][0]["finished_at"])
+        self.assertNotIn("prompt", str(requests["recent"]))
+
+        opted = make_job(request_id=99)
+        opted.flags |= wire.RequestFlag.RETURN_PROGRESS
+        transport.submit(opted)
+        call = runtime.calls[-1]
+        call.emit(wire.StartEvent(call.request_id, 0, 0))
+        call.emit(wire.PromptProgressEvent(call.request_id, 2, 1000))
+        self.assertEqual(opted.events.get_nowait()[0], "start")
+        self.assertEqual(opted.events.get_nowait()[0], "progress")
+
+    def test_monitor_cancelled_during_prefill_preserves_actual_progress(self):
+        transport, runtime = self.make_transport()
+        job = make_job()
+        transport.submit(job)
+        call = runtime.calls[0]
+        call.emit(wire.StartEvent(call.request_id, 0, 0))
+        call.emit(wire.PromptProgressEvent(call.request_id, 2, 1000))
+        call.complete(result=success_result(call, reason=wire.FinishReason.CANCELLED))
+        self.terminal(job)
+        recent = transport.status()["requests"]["recent"][0]
+        self.assertEqual(recent["status"], "cancelled")
+        self.assertEqual(recent["input_processed_tokens"], 2)
+
+    def test_monitor_bounds_and_terminal_failure(self):
+        transport, runtime = self.make_transport()
+        runtime.pending_limit = 200
+        for request_id in range(130):
+            transport.submit(make_job(request_id=request_id))
+        requests = transport.status()["requests"]
+        self.assertEqual(
+            (requests["active_count"], len(requests["active"])), (130, 128)
+        )
+        first_id = requests["active"][0]["id"]
+        for call in runtime.calls[:66]:
+            call.complete(error=ValueError("private error"))
+        # The finalizer processes completions asynchronously.
+        deadline = time.monotonic() + 2
+        while transport.status()["requests"]["active_count"] != 64:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.001)
+        requests = transport.status(cached=True)["requests"]
+        self.assertEqual(len(requests["recent"]), 64)
+        self.assertTrue(all(item["status"] == "failed" for item in requests["recent"]))
+        self.assertNotIn(first_id, [item["id"] for item in requests["recent"]])
+
     def test_job_maps_to_generation_request_and_mask_has_anchor_row(self):
         constraint = FakeConstraint(words_per_mask=2)
         transport, runtime = self.make_transport()
@@ -308,7 +387,10 @@ class NativeBackendContractTests(unittest.TestCase):
         self.assertEqual(frame.logical_max_output_tokens, 37)
         self.assertEqual(frame.prompt_tokens, (11, 12, 13, 14))
         self.assertEqual(frame.generation_prompt_tokens, 2)
-        self.assertEqual(frame.flags, wire.RequestFlag.IGNORE_END_OF_SEQUENCE)
+        self.assertEqual(
+            frame.flags,
+            wire.RequestFlag.IGNORE_END_OF_SEQUENCE | wire.RequestFlag.RETURN_PROGRESS,
+        )
         self.assertAlmostEqual(frame.sampling.temperature, 0.6)
         self.assertEqual(
             frame.sampling,

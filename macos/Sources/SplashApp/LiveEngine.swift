@@ -11,21 +11,39 @@ struct LiveSnapshot {
 
 /// Fetches the engine's `/status` and the served model id in the background.
 actor LiveStatusFetcher {
-    func fetch(port: Int) async -> LiveSnapshot? {
-        guard let status = await json(at: "/status", port: port) else { return nil }
-        var modelID: String?
-        if let models = await json(at: "/v1/models", port: port),
-           let data = models["data"] as? [[String: Any]],
-           let first = data.first {
-            modelID = first["id"] as? String
+    private var cachedModelID: String?
+    private var cachedPort: Int?
+    private var cachedAPIKey: String?
+    private var modelCheckedAt = Date.distantPast
+
+    func fetch(port: Int, apiKey: String = "") async -> LiveSnapshot? {
+        guard let status = await json(at: "/status", port: port, apiKey: apiKey) else { return nil }
+        if cachedPort != port || cachedAPIKey != apiKey {
+            cachedPort = port
+            cachedAPIKey = apiKey
+            cachedModelID = nil
+            modelCheckedAt = .distantPast
         }
-        return LiveSnapshot(status: status, modelID: modelID)
+        // Model identity changes far less often than live counters. Refresh it
+        // periodically and retry failures promptly, without a second HTTP
+        // request on every one-second status poll.
+        if cachedModelID == nil || Date().timeIntervalSince(modelCheckedAt) >= 10 {
+            if let models = await json(at: "/v1/models", port: port, apiKey: apiKey),
+               let data = models["data"] as? [[String: Any]] {
+                cachedModelID = data.first?["id"] as? String
+                modelCheckedAt = Date()
+            }
+        }
+        return LiveSnapshot(status: status, modelID: cachedModelID)
     }
 
-    private func json(at path: String, port: Int) async -> [String: Any]? {
+    private func json(at path: String, port: Int, apiKey: String) async -> [String: Any]? {
         guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 2
+        if !apiKey.isEmpty {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200,
@@ -61,6 +79,17 @@ final class LiveEngine: ObservableObject {
     }
 
     @Published var live = LiveStatus()
+    /// Available only for a server launched by this app while it starts.
+    @Published var loadingProgress: ModelLoadingProgress?
+
+    func observeStartupLine(_ line: String) {
+        guard app?.phase == .starting else { return }
+        if let progress = ModelLoadingProgress.parseWarmupLine(line) {
+            if loadingProgress != progress { loadingProgress = progress }
+        } else if line.contains("Weights loaded "), loadingProgress?.phase == .loading {
+            loadingProgress = ModelLoadingProgress(phase: .preparing)
+        }
+    }
     @Published var contextTokens: Int?
 
     // The dashboard's short memory: the last minute of the rates the live
@@ -88,6 +117,7 @@ final class LiveEngine: ObservableObject {
 
     private var poll: Task<Void, Never>?
     private var offlineCount = 0
+    private var previousRateSample: (time: TimeInterval, prefill: UInt64, decode: UInt64)?
     /// How long the inferred stage may sit at its last edge before a quiet
     /// engine settles back to idle.
     private var stageHoldUntil = Date.distantPast
@@ -95,6 +125,7 @@ final class LiveEngine: ObservableObject {
     /// without starting the loop.
     let statusFetcher = LiveStatusFetcher()
     private let clientScanner = ClientScanner()
+    private let cpuSampler = SystemCPUSampler()
     /// Counts status polls so the connection table is read every fourth
     /// second rather than every one. The app's start resets it with the rest
     /// of the board.
@@ -123,17 +154,19 @@ final class LiveEngine: ObservableObject {
     /// minute of history so the dashboard does not blank between runs. The
     /// app model's own settle adds what is still its own.
     func settle() {
+        loadingProgress = nil
         stage = .idle
         readySince = nil
         statusUpdatedAt = nil
         stageHoldUntil = .distantPast
+        previousRateSample = nil
         connectedClients = []
         clientTick = 0
     }
 
     private func refreshStatus() async {
         guard let app else { return }
-        guard let snapshot = await statusFetcher.fetch(port: app.global.port) else {
+        guard let snapshot = await statusFetcher.fetch(port: app.global.port, apiKey: app.global.apiKey) else {
             offlineCount += 1
             // A foreign server we asked to stop has gone silent: done.
             if offlineCount >= 3, app.phase == .stopping {
@@ -146,7 +179,9 @@ final class LiveEngine: ObservableObject {
             return
         }
         offlineCount = 0
-        applyStatus(snapshot)
+        let cpuPercent = await cpuSampler.sample()
+        guard !Task.isCancelled else { return }
+        applyStatus(snapshot, cpuPercent: cpuPercent)
         if app.phase == .ready {
             clientTick += 1
             if clientTick % 4 == 1 {
@@ -266,17 +301,19 @@ final class LiveEngine: ObservableObject {
     /// Read the counters that changed since the last poll, with a short hold so
     /// a live stage does not blink between one-second samples. The engine's
     /// `submitted - completed - failed - cancelled` is what is in flight; a
-    /// rising prefill rate names prompt ingestion, a rising decode rate names
+    /// fresh prefill and decode token deltas name prompt ingestion and
     /// generation, and a queue is a request waiting before it starts.
-    private func advanceStage(from previous: LiveStatus, to next: LiveStatus) {
+    private func advanceStage(to next: LiveStatus) {
         let now = Date()
         let active = max(0, next.submitted - next.completed - next.failed - next.cancelled)
         if active > 0 {
-            let prefillRose = (next.prefillTokensPerSecond ?? 0) > (previous.prefillTokensPerSecond ?? 0) + 0.5
-            let decodeRose = (next.decodeTokensPerSecond ?? 0) > (previous.decodeTokensPerSecond ?? 0) + 0.5
-            if prefillRose {
+            let prefillActive = (next.currentPrefillTokensPerSecond ?? 0) > 0
+            let decodeActive = (next.currentDecodeTokensPerSecond ?? 0) > 0
+            if decodeActive {
+                setStage(.decoding, hold: 3)
+            } else if prefillActive {
                 setStage(.prefilling, hold: 3)
-            } else if decodeRose || stage == .decoding {
+            } else if stage == .decoding {
                 setStage(.decoding, hold: 3)
             } else {
                 setStage(.prefilling, hold: 3)
@@ -299,10 +336,11 @@ final class LiveEngine: ObservableObject {
         }
     }
 
-    private func applyStatus(_ snapshot: LiveSnapshot) {
+    private func applyStatus(_ snapshot: LiveSnapshot, cpuPercent: Double?) {
         guard let app else { return }
         let object = snapshot.status
         var status = LiveStatus()
+        status.systemCPUPercent = cpuPercent
         status.modelID = snapshot.modelID
         status.ready = (object["ready"] as? Bool) ?? false
         if let tokens = object["maximum_context_tokens"] as? Int {
@@ -311,7 +349,10 @@ final class LiveEngine: ObservableObject {
             // would wake every observer of the model for a number nobody
             // watched change.
             if contextTokens != tokens { contextTokens = tokens }
-            if app.phase == .starting { app.phase = .ready }
+        }
+        if status.ready, app.phase == .starting {
+            app.phase = .ready
+            loadingProgress = nil
         }
         if let speculation = object["speculation"] as? [String: Any] {
             status.speculationProvider = speculation["provider"] as? String
@@ -349,6 +390,13 @@ final class LiveEngine: ObservableObject {
             status.peakDraftAcceptanceRate = peak(acceptance, live.peakDraftAcceptanceRate)
         }
         if let requests = object["requests"] as? [String: Any] {
+            status.activeRequests = (requests["active"] as? [[String: Any]] ?? [])
+                .compactMap(RequestProgress.init(json:))
+            status.recentRequests = (requests["recent"] as? [[String: Any]] ?? [])
+                .compactMap(RequestProgress.init(json:))
+            status.requestActiveCount = requests["active_count"] as? Int
+            status.requestActiveLimit = requests["active_limit"] as? Int
+            status.requestRecentLimit = requests["recent_limit"] as? Int
             status.submitted = requests["submitted"] as? Int ?? 0
             status.completed = requests["completed"] as? Int ?? 0
             status.failed = requests["failed"] as? Int ?? 0
@@ -358,6 +406,8 @@ final class LiveEngine: ObservableObject {
             status.pending = transport["pending"] as? Int ?? 0
             status.pendingLimit = transport["pending_limit"] as? Int ?? 0
             status.restarts = transport["restarts"] as? Int ?? 0
+            status.statusStale = transport["status_stale"] as? Bool ?? false
+            status.statusAgeMilliseconds = transport["status_age_ms"] as? Double
         }
         if let memory = object["memory_actual"] as? [String: Any] {
             status.currentBytes = memory["current_bytes"] as? UInt64
@@ -436,6 +486,24 @@ final class LiveEngine: ObservableObject {
         if let rawThermalState = object["thermal_state"] as? String {
             status.thermalState = ThermalPressure(rawValue: rawThermalState)
         }
+        // Counters are cumulative; their deltas over real elapsed time show
+        // throughput for this sampling interval, including idle time. Never
+        // calculate a fresh rate from a stale engine snapshot or across a reset.
+        if !status.statusStale,
+           let metrics = object["metrics"] as? [String: Any],
+           let prefill = metrics["prefill_input_tokens"] as? UInt64,
+           let decode = metrics["decode_output_tokens"] as? UInt64 {
+            let now = ProcessInfo.processInfo.systemUptime
+            if let previous = previousRateSample, now > previous.time,
+               prefill >= previous.prefill, decode >= previous.decode {
+                let elapsed = now - previous.time
+                status.currentPrefillTokensPerSecond = Double(prefill - previous.prefill) / elapsed
+                status.currentDecodeTokensPerSecond = Double(decode - previous.decode) / elapsed
+            }
+            previousRateSample = (now, prefill, decode)
+        } else {
+            previousRateSample = nil
+        }
         status.updated = true
         let previous = live
         statusUpdatedAt = Date()
@@ -446,20 +514,22 @@ final class LiveEngine: ObservableObject {
             // already holds, so the nil is written only when it is news.
             readySince = nil
         }
+        // Let a held stage return to idle even if the next status is identical.
+        advanceStage(to: status)
         // Nothing moved since the last poll — an idle engine reports the same
         // counters, rates and sensors second after second — so stop here: the
-        // board, its histories and the stage keep exactly what they show, and
-        // the header badge keeps its fresh reading on a clock of its own, a
-        // TimelineView that re-reads `statusUpdatedAt` each second without a
-        // publish from here. A quiet server then costs that one small badge a
-        // second instead of a full pane re-render.
+        // board and its histories keep exactly what they show, and
+        // header badge keeps its fresh reading on its own clock. CPU or other
+        // changing measurements still publish normally.
         guard status != previous else { return }
-        record(status.decodeTokensPerSecond, in: \.decodeHistory)
-        record(status.prefillTokensPerSecond, in: \.prefillHistory)
+        if let decode = status.currentDecodeTokensPerSecond,
+           let prefill = status.currentPrefillTokensPerSecond {
+            record(decode, in: \.decodeHistory)
+            record(prefill, in: \.prefillHistory)
+        }
         record((status.draftAcceptanceRate ?? 0) * 100, in: \.acceptanceHistory)
         record(memoryFraction(status), in: \.memoryHistory)
         recordEvents(from: previous, to: status)
-        advanceStage(from: previous, to: status)
         live = status
         // The smart mode is the app's own pacer: each poll it reads the fans
         // and temperatures the engine just reported and takes the engine's
