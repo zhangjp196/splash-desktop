@@ -218,8 +218,8 @@ final class AppModel: ObservableObject {
     /// given the rung, and a running engine's duty is changed through
     /// /v1/thermal, so a change applies without a restart.
     @Published var thermalRung: ThermalRung = .auto
-    /// What the engine answered a change with that it would not take, shown on
-    /// the thermal page until the next change goes through.
+    /// What the engine answered a change with that it would not take, shown in
+    /// Settings › Thermal until the next change goes through.
     @Published var thermalError: String?
 
     private static let thermalKey = "splash.thermal-rung"

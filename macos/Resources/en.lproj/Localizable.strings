@@ -222,6 +222,34 @@
 "overview.request.completed" = "Inference request completed";
 "overview.request.failed" = "Inference request failed";
 "overview.request.cancelled" = "Request cancelled";
+"overview.eyebrow" = "Operations";
+"overview.subtitle" = "The engine, throughput, requests and heat in one view.";
+"overview.status" = "Status";
+"overview.live" = "Live";
+"overview.stale" = "Data may be stale";
+"overview.refresh" = "refreshed every second";
+"overview.waiting_data" = "Waiting for data";
+"overview.uptime" = "Uptime";
+"overview.queue" = "Queue";
+"overview.group.throughput" = "Throughput";
+"overview.group.requests" = "Requests";
+"overview.group.resources" = "Resources";
+"overview.group.thermal" = "Heat";
+"overview.metric.output" = "Output rate";
+"overview.metric.active" = "Active";
+"overview.metric.cpu" = "CPU";
+"overview.metric.cache_hit" = "Cache hit rate";
+"overview.metric.temperature" = "Temperature";
+"overview.caption.avg_peak" = "avg %@ · peak %@";
+"overview.caption.active" = "%d queued · %d waiting";
+"overview.caption.budget_peak" = "budget %@ · peak %@";
+"overview.caption.system_cpu" = "system-wide utilization";
+"overview.caption.disk_quota" = "quota %@";
+"overview.caption.cache" = "KV disk %@ · %@ state hits";
+"overview.caption.heat" = "%@ pressure · CPU %@ · GPU %@";
+"overview.caption.duty" = "effective %@ · %d waits";
+"overview.waiting.title" = "No engine status yet";
+"overview.waiting.description" = "Start the server and throughput, requests, memory and heat all appear here.";
 
 // The models pane: configurations and managed directories.
 "view.models" = "Models";
@@ -346,7 +374,19 @@
 "thermal.pressure.critical" = "Critical";
 "thermal.duty.held" = "the engine holds %d%%";
 "thermal.applies" = "Applies at once; the engine is not restarted.";
+"thermal.applies_short" = "Applies at once";
 "thermal.next_start" = "The server is not running; the next start will use this.";
+"thermal.settings.description" = "Lowering the prefill share keeps the fans quieter; a higher share favors throughput.";
+"thermal.settings.engine_duty" = "Engine share";
+"thermal.settings.thermal_state" = "System pressure";
+"thermal.settings.hottest" = "Hottest";
+"thermal.settings.fans" = "Fans";
+"thermal.settings.readings_hint" = "Full readings are in Overview";
+"thermal.settings.review" = "Thermal settings";
+"thermal.settings.mode" = "Current mode";
+"thermal.settings.applies" = "Applies";
+"thermal.settings.scope" = "Scope";
+"thermal.settings.scope_value" = "Shared by all models";
 "thermal.heat" = "Heat and fans";
 "thermal.fans" = "Fans";
 "thermal.fan.range" = "%d fans · %d–%d RPM";
@@ -452,7 +492,7 @@
 "stage.prefilling.caption" = "Reading the prompt and filling the KV cache";
 "stage.decoding.caption" = "Streaming tokens at %@ tokens/s";
 
-"menu.dashboard" = "Live Dashboard";
+"menu.dashboard" = "Overview";
 "menu.memory" = "%@ / %@ memory";
 
 "models.eyebrow" = "Model library";
@@ -585,6 +625,8 @@
 "settings.review.off" = "Off";
 "settings.section.connection" = "Connection";
 "settings.section.connection.help" = "The port, LAN access and the Host names the server accepts.";
+"settings.section.thermal" = "Thermal";
+"settings.section.thermal.help" = "The engine's prefill pacing and the heat this Mac reports.";
 "settings.section.access" = "Access";
 "settings.section.access.help" = "The API key, served names and the request limits every model shares.";
 "settings.section.serving.help" = "Precision, admission and the thinking defaults the engine applies.";

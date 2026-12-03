@@ -3,25 +3,27 @@ import Foundation
 import SwiftUI
 
 /// The headless probes that ship inside the release binary, beside the app
-/// they exercise: a render of the settings editor and the live board to PNG,
+/// they exercise: a render of the settings editor and the operations page to PNG,
 /// a round trip through the settings store, and an attach-then-stop of a
 /// server the app finds already running. Each one is a command-line flag the
 /// windowed app never sees, and each one exits the process when it is done.
 enum SelfCheck {
 
-    /// `--render-ui`: renders the configuration editor and the live board to
+    /// `--render-ui`: renders the configuration editor and the operations page to
     /// PNG for a UI check without opening a window. The app's other probes
     /// are headless too.
     static func renderUI() {
         MainActor.assumeIsolated {
             let renderDirectory = ProcessInfo.processInfo.environment["SPLASH_RENDER_DIR"] ?? "/tmp"
+            let renderDark = ProcessInfo.processInfo.environment["SPLASH_RENDER_DARK"] == "1"
             @MainActor func write<V: View>(_ view: V, width: CGFloat, height: CGFloat, _ name: String) {
                 _ = NSApplication.shared
                 let hosting = NSHostingView(
-                    rootView: view.frame(width: width, height: height).preferredColorScheme(.light)
+                    rootView: view.frame(width: width, height: height)
+                        .preferredColorScheme(renderDark ? .dark : .light)
                 )
                 hosting.frame = NSRect(x: 0, y: 0, width: width, height: height)
-                hosting.appearance = NSAppearance(named: .aqua)
+                hosting.appearance = NSAppearance(named: renderDark ? .darkAqua : .aqua)
                 hosting.layoutSubtreeIfNeeded()
                 guard let bitmap = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
                     print("render \(name): FAIL")
@@ -66,7 +68,10 @@ enum SelfCheck {
             model.global = GlobalSettings(sample)
             for section in GlobalSection.allCases {
                 write(
-                    GlobalSettingsPane(section: section).environmentObject(model),
+                    ZStack {
+                        SplashPalette.canvas.ignoresSafeArea()
+                        GlobalSettingsPane(section: section).environmentObject(model)
+                    },
                     width: 1200,
                     height: 900,
                     "global-\(section.rawValue)"
@@ -74,7 +79,8 @@ enum SelfCheck {
             }
             model.phase = .ready
             model.live = LiveStatus(
-                updated: true, ready: true, modelID: "mlx-community/Qwen3.8-27B-4bit",
+                updated: true, ready: true, thermalState: .nominal,
+                modelID: "mlx-community/Qwen3.8-27B-4bit",
                 contextTokens: 204800, decodeTokensPerSecond: 42.6,
                 prefillTokensPerSecond: 318.4, currentDecodeTokensPerSecond: 39.2,
                 currentPrefillTokensPerSecond: 302.1, draftAcceptanceRate: 0.72,
@@ -92,6 +98,12 @@ enum SelfCheck {
                 idleOffloadBytes: 2_400_000_000, capacityFailures: 1, metalFailures: 0,
                 fansAvailable: true, fanSpeeds: [1342, 3197],
                 fanMinimums: [1350, 1458], fanMaximums: [5349, 5777],
+                temperatures: [
+                    TemperatureReading(sensor: "Tp01", celsius: 88),
+                    TemperatureReading(sensor: "Tg01", celsius: 74),
+                    TemperatureReading(sensor: "Tf01", celsius: 61),
+                    TemperatureReading(sensor: "Ts01", celsius: 45),
+                ],
                 dutyPercent: 60, thermalScale: 0.75, pacedWaits: 3,
                 pacedWaitMilliseconds: 1234.5, systemCPUPercent: 38
             )
@@ -111,7 +123,13 @@ enum SelfCheck {
             model.decodeHistory = (0..<60).map { 30 + sin(Double($0) / 5) * 12 }
             model.prefillHistory = (0..<60).map { 280 + cos(Double($0) / 7) * 80 }
             model.acceptanceHistory = (0..<60).map { 68 + sin(Double($0) / 9) * 8 }
-            write(LivePane().environmentObject(model), width: 1200, height: 900, "live")
+            write(OverviewPane(selection: .constant(.overview)).environmentObject(model),
+                  width: 1200, height: 1500, "overview")
+            write(OverviewPane(selection: .constant(.overview)).environmentObject(model),
+                  width: 620, height: 1700, "overview-narrow")
+            UserDefaults.standard.set("overview", forKey: "sidebar.selection")
+            UserDefaults.standard.set(renderDark ? "dark" : "light", forKey: "appearance")
+            write(RootView().environmentObject(model), width: 1200, height: 760, "window")
 
             // The log pane over a transcript shaped like a chatty model load,
             // plus an open line: this checks the lazy rows and the tail probe

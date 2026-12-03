@@ -222,6 +222,34 @@
 "overview.request.completed" = "推理请求已完成";
 "overview.request.failed" = "推理请求失败";
 "overview.request.cancelled" = "请求已取消";
+"overview.eyebrow" = "运行";
+"overview.subtitle" = "引擎、吞吐、请求与散热的单一视图。";
+"overview.status" = "状态";
+"overview.live" = "实时";
+"overview.stale" = "数据可能已过期";
+"overview.refresh" = "每秒刷新";
+"overview.waiting_data" = "等待数据";
+"overview.uptime" = "运行";
+"overview.queue" = "队列";
+"overview.group.throughput" = "吞吐";
+"overview.group.requests" = "请求";
+"overview.group.resources" = "资源";
+"overview.group.thermal" = "散热";
+"overview.metric.output" = "输出速度";
+"overview.metric.active" = "进行中";
+"overview.metric.cpu" = "CPU";
+"overview.metric.cache_hit" = "缓存命中";
+"overview.metric.temperature" = "温度";
+"overview.caption.avg_peak" = "均值 %@ · 峰值 %@";
+"overview.caption.active" = "排队 %d · 等待 %d";
+"overview.caption.budget_peak" = "预算 %@ · 峰值 %@";
+"overview.caption.system_cpu" = "系统整体利用率";
+"overview.caption.disk_quota" = "配额 %@";
+"overview.caption.cache" = "KV 磁盘 %@ · 状态 %@";
+"overview.caption.heat" = "热压 %@ · CPU %@ · GPU %@";
+"overview.caption.duty" = "有效 %@ · 等待 %d 次";
+"overview.waiting.title" = "还没有引擎状态";
+"overview.waiting.description" = "启动服务后，吞吐、请求、内存与散热会集中显示在这里。";
 
 // 模型面板：配置与目录管理。
 "view.models" = "模型";
@@ -346,7 +374,19 @@
 "thermal.pressure.critical" = "危急";
 "thermal.duty.held" = "引擎当前 %d%%";
 "thermal.applies" = "立即生效，无需重启引擎。";
+"thermal.applies_short" = "立即生效";
 "thermal.next_start" = "服务器未运行，将在下次启动生效。";
+"thermal.settings.description" = "降低预填充占时可以让风扇更安静；偏高则优先吞吐。";
+"thermal.settings.engine_duty" = "引擎占时";
+"thermal.settings.thermal_state" = "系统热压";
+"thermal.settings.hottest" = "最高温度";
+"thermal.settings.fans" = "风扇";
+"thermal.settings.readings_hint" = "完整读数见运行概览";
+"thermal.settings.review" = "散热设置";
+"thermal.settings.mode" = "当前档位";
+"thermal.settings.applies" = "应用方式";
+"thermal.settings.scope" = "适用范围";
+"thermal.settings.scope_value" = "所有模型共用";
 "thermal.heat" = "热量与风扇";
 "thermal.fans" = "风扇";
 "thermal.fan.range" = "%d 个风扇 · %d–%d RPM";
@@ -451,7 +491,7 @@
 "stage.prefilling.caption" = "读取提示词并填充 KV 缓存";
 "stage.decoding.caption" = "正在以 %@ tokens/s 生成";
 
-"menu.dashboard" = "实时仪表盘";
+"menu.dashboard" = "运行概览";
 "menu.memory" = "%@ / %@ 内存";
 
 "models.eyebrow" = "模型库";
@@ -582,6 +622,8 @@
 "settings.review.off" = "关闭";
 "settings.section.connection" = "连接";
 "settings.section.connection.help" = "端口、局域网访问，以及服务器接受的 Host 名称。";
+"settings.section.thermal" = "散热";
+"settings.section.thermal.help" = "引擎预填充的节流档位，以及这台 Mac 的热量。";
 "settings.section.access" = "访问";
 "settings.section.access.help" = "所有模型共用的 API 密钥、服务名与请求上限。";
 "settings.section.serving.help" = "引擎使用的精度、准入与思考默认值。";

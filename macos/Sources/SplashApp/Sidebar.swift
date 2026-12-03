@@ -21,12 +21,9 @@ struct Sidebar: View {
                     row(.chat)
                     row(.models)
                     groupLabel("navigation.system")
-                    row(.thermal)
                     row(.log)
                     row(.settings)
                     row(.about)
-                    groupLabel("navigation.diagnostics")
-                    row(.live)
                 }
                 .padding(.horizontal, 10)
                 .padding(.top, 4)
@@ -94,7 +91,7 @@ struct Sidebar: View {
                     .font(.system(size: 12.5, weight: active ? .semibold : .regular))
                     .foregroundStyle(active ? SplashPalette.sidebarMint : SplashPalette.sidebarMuted)
                 Spacer(minLength: 0)
-                if section == .live, model.phase == .ready {
+                if section == .overview, model.phase == .ready {
                     StatusBeacon(color: stageColor(model.stage), active: true)
                         .scaleEffect(0.85)
                 } else if active {
@@ -237,7 +234,22 @@ private struct ServerControls: View {
             }
         }
         .padding(12)
-        .glassPanel(radius: 16, tint: indicator.opacity(0.55), raised: true)
+        .background {
+            // The rail keeps its deep navy in both appearances, so this card
+            // cannot use the adaptive glass panel: its white text would sit on
+            // a white card in light mode.
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color.white.opacity(0.06))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(indicator.opacity(0.055))
+                }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.11), lineWidth: 0.8)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
         .animation(.easeOut(duration: 0.2), value: model.phase)
@@ -297,13 +309,13 @@ private struct ServerControls: View {
             Label(title, systemImage: systemImage)
                 .labelStyle(.iconOnly)
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(SplashPalette.muted)
+                .foregroundStyle(SplashPalette.sidebarMuted)
                 .frame(maxWidth: .infinity)
                 .frame(height: 25)
-                .background(SplashPalette.surface.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(SplashPalette.border.opacity(0.45), lineWidth: 0.7)
+                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.7)
                 )
                 .contentShape(Rectangle())
         }

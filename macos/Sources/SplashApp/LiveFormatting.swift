@@ -1,10 +1,10 @@
 import Foundation
 
-/// The live board's formatting helpers, shared by the metric sections and the
-/// cards: counts, byte figures, rates and the captions that give a number its
-/// context. They read nothing but their arguments, so they sit beside the
-/// board as an extension and every caller keeps the call it already had.
-extension LivePane {
+/// The operations page's formatting helpers, shared by the status matrix and
+/// the cards: counts, byte figures, rates and the captions that give a number
+/// its context. They read nothing but their arguments, so they sit beside the
+/// page as an extension and every caller keeps the call it already had.
+extension OverviewPane {
 
     /// "max 123 tokens/s", or nothing while the panel has not seen a reading.
     func peakNote(_ key: String, _ value: Double?, percent: Bool = false) -> String {

@@ -79,7 +79,7 @@ struct MenuBarView: View {
             Divider()
 
             Button {
-                show(.live)
+                show(.overview)
             } label: {
                 menuRow(L10n.string("menu.dashboard"), "waveform.path.ecg", SplashPalette.mint)
             }

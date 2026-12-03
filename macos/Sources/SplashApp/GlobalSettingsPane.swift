@@ -3,7 +3,7 @@ import SwiftUI
 /// The groups the app-wide settings page switches between. They describe the
 /// server every configuration shares, not the model one configuration serves.
 enum GlobalSection: String, CaseIterable, Identifiable, RailSection {
-    case application, connection, access, storage
+    case application, connection, thermal, access, storage
 
     var id: String { rawValue }
 
@@ -12,6 +12,7 @@ enum GlobalSection: String, CaseIterable, Identifiable, RailSection {
         switch self {
         case .application: return "macwindow"
         case .connection: return "network"
+        case .thermal: return "fan.fill"
         case .access: return "key"
         case .storage: return "internaldrive"
         }
@@ -21,6 +22,7 @@ enum GlobalSection: String, CaseIterable, Identifiable, RailSection {
         switch self {
         case .application: return SplashPalette.blue
         case .connection: return SplashPalette.cyan
+        case .thermal: return SplashPalette.amber
         case .access: return SplashPalette.rose
         case .storage: return SplashPalette.violet
         }
@@ -70,10 +72,16 @@ struct GlobalSettingsPane: View {
             PaneHeader(
                 title: L10n.string("view.settings")
             ) {
-                if model.isRunning && section != .application {
+                if model.isRunning && section != .application && section != .thermal {
                     Pill(text: L10n.string("settings.next_start"), tint: SplashPalette.amber)
                 }
-                if section != .application {
+                if section == .thermal {
+                    Pill(
+                        text: L10n.string(model.live.updated ? "thermal.applies_short" : "settings.next_start"),
+                        tint: model.live.updated ? SplashPalette.mint : SplashPalette.amber
+                    )
+                }
+                if section != .application && section != .thermal {
                     Button {
                         confirmReset = true
                     } label: {
@@ -96,6 +104,8 @@ struct GlobalSettingsPane: View {
                         Spacer(minLength: 14)
                         if section == .application {
                             applicationReviewCard
+                        } else if section == .thermal {
+                            thermalReviewCard
                         } else {
                             reviewCard
                         }
@@ -186,6 +196,8 @@ struct GlobalSettingsPane: View {
             VStack(alignment: .leading, spacing: 14) {
                 endpointCard
             }
+        case .thermal:
+            ThermalSettingsSection()
         case .access:
             VStack(alignment: .leading, spacing: 14) {
                 accessCard
@@ -516,6 +528,37 @@ struct GlobalSettingsPane: View {
                     value: model.source.hubEndpoint.isEmpty
                         ? "huggingface.co"
                         : model.source.hubEndpoint
+                )
+            }
+            .padding(.top, 7)
+        }
+    }
+
+    /// The thermal choice is a preference of the Mac, so its review names the
+    /// ladder and when it takes effect rather than repeating the readings the
+    /// overview already owns.
+    private var thermalReviewCard: some View {
+        EditorCard(
+            title: L10n.string("thermal.settings.review"),
+            systemImage: "fan.fill",
+            tint: SplashPalette.amber
+        ) {
+            HStack(spacing: 0) {
+                ReviewStat(
+                    title: L10n.string("thermal.settings.mode"),
+                    value: model.thermalRung.title
+                )
+                reviewDivider
+                ReviewStat(
+                    title: L10n.string("thermal.settings.applies"),
+                    value: L10n.string(
+                        model.live.updated ? "thermal.applies_short" : "settings.next_start"
+                    )
+                )
+                reviewDivider
+                ReviewStat(
+                    title: L10n.string("thermal.settings.scope"),
+                    value: L10n.string("thermal.settings.scope_value")
                 )
             }
             .padding(.top, 7)

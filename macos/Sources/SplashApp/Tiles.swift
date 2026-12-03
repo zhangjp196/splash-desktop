@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The tiles every pane is built from: a section of cards, a card of one
 /// number, the bar under it, and the headline tile. They are shared so the
-/// live board and the thermal page read the same way.
+/// operations page reads the same way.
 
 /// The tile rows are deliberately uniform: a metrics board is read by
 /// comparing neighbours, so every rectangle in a row is the same size rather

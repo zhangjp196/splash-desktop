@@ -21,8 +21,7 @@ struct RootView: View {
     private var sectionGroupTitleKey: String {
         switch section {
         case .overview, .chat, .models: return "navigation.workspace"
-        case .live: return "navigation.diagnostics"
-        case .thermal, .log, .settings, .about: return "navigation.system"
+        case .log, .settings, .about: return "navigation.system"
         }
     }
     private var selection: Binding<Section> {
@@ -36,7 +35,7 @@ struct RootView: View {
     }
 
     enum Section: String, CaseIterable, Identifiable {
-        case overview, chat, models, live, thermal, log, settings, about
+        case overview, chat, models, log, settings, about
 
         var id: String { rawValue }
 
@@ -45,8 +44,6 @@ struct RootView: View {
             case .overview: return L10n.string("view.overview")
             case .chat: return L10n.string("view.chat")
             case .models: return L10n.string("view.models")
-            case .live: return L10n.string("view.live")
-            case .thermal: return L10n.string("view.thermal")
             case .log: return L10n.string("view.log")
             case .settings: return L10n.string("view.settings")
             case .about: return L10n.string("view.about")
@@ -55,11 +52,9 @@ struct RootView: View {
 
         var systemImage: String {
             switch self {
-            case .overview: return "square.grid.2x2.fill"
+            case .overview: return "gauge.with.dots.needle.50percent"
             case .chat: return "bubble.left.and.bubble.right.fill"
             case .models: return "square.stack.3d.up.fill"
-            case .live: return "waveform.path.ecg"
-            case .thermal: return "fan.fill"
             case .log: return "terminal.fill"
             case .settings: return "gearshape.fill"
             case .about: return "info.circle.fill"
@@ -71,25 +66,21 @@ struct RootView: View {
             case .overview: return SplashPalette.mint
             case .chat: return SplashPalette.cyan
             case .models: return SplashPalette.blue
-            case .live: return SplashPalette.mint
-            case .thermal: return SplashPalette.amber
             case .log: return SplashPalette.violet
             case .settings: return SplashPalette.cyan
             case .about: return SplashPalette.muted
             }
         }
 
-        /// ⌘1 through ⌘8, in the sidebar's order, for moving without the mouse.
+        /// ⌘1 through ⌘6, in the sidebar's order, for moving without the mouse.
         var shortcut: KeyEquivalent {
             switch self {
             case .overview: return "1"
             case .chat: return "2"
             case .models: return "3"
-            case .live: return "4"
-            case .thermal: return "5"
-            case .log: return "6"
-            case .settings: return "7"
-            case .about: return "8"
+            case .log: return "4"
+            case .settings: return "5"
+            case .about: return "6"
             }
         }
     }
@@ -99,7 +90,7 @@ struct RootView: View {
         // frame, and a window with it collapsed has no way back.
         ZStack {
             AuroraBackground(
-                tint: section == .live && model.phase == .ready
+                tint: section == .overview && model.phase == .ready
                     ? stageColor(model.stage)
                     : section.tint
             )
@@ -153,7 +144,7 @@ struct RootView: View {
         .preferredColorScheme(appearance.colorScheme)
         .foregroundStyle(SplashPalette.ink)
         .onAppear {
-            if !didMigrateOverview {
+            if !didMigrateOverview || Section(rawValue: selectionRaw) == nil {
                 selectionRaw = Section.overview.rawValue
                 didMigrateOverview = true
             }
@@ -237,8 +228,6 @@ struct RootView: View {
             case .overview: OverviewPane(selection: selection)
             case .chat: Color.clear
             case .models: ModelsPane()
-            case .live: LivePane()
-            case .thermal: ThermalPane()
             case .log: LogPane()
             case .settings: GlobalSettingsPane()
             case .about: AboutPane()
