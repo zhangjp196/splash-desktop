@@ -248,6 +248,11 @@ OPTIONS = {
         {"0": 0.0, "0.25": 0.25, "2": 2.0},
         ("-0.5", "inf", "nan", "half"),
     ),
+    "--prefill-duty": values(
+        "--prefill-duty",
+        {"10": 10.0, "55": 55.0, "100": 100.0},
+        ("9", "101", "-1", "inf", "nan", "half"),
+    ),
     "--allowed-host": values(
         "--allowed-host", {"proxy.example": "proxy.example"}, (), repeatable=True
     ),
