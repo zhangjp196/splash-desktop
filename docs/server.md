@@ -221,6 +221,9 @@ paths for `--model-dir`, `--draft-model` and `--mmproj`.
 | `--thinking-token-budget` | `SPLASH_THINKING_TOKEN_BUDGET` or none | Thinking tokens of a request that sets no budget. See [thinking token budget](#thinking-token-budget). |
 | `--thinking-end-text` | `SPLASH_THINKING_END_TEXT` or the template's close | Text that ends thinking where a budget runs out, `</think>` its last token; unset, the close the chat template writes after a reasoning. See [thinking token budget](#thinking-token-budget). |
 | `--loop-guard` | Off | End a thinking block that repeats a short token cycle: 256 thinking tokens that repeat a cycle of at most 8, after 64 tokens of run-in, close the block at the template's thinking end, so a reasoning loop does not run to the output limit. A thinking request that names no budget thinks uncapped meanwhile, which only a guarded request may ask for. |
+| `--compact-at` | Off | Compact a chat conversation whose prompt would leave no room for the reply: `auto` compacts when the prompt and the reply would pass the window minus 1024 tokens, a fraction such as `0.75` once the prompt reaches that share of the window. See [context compaction](#context-compaction). |
+| `--compact-keep` | A quarter of the window, at most 20,000 | Tokens of the newest turns a compaction keeps word for word; needs `--compact-at`. |
+| `--compact-memory` | None | Directory where compaction notes are kept, one per conversation, so a repeated compaction reuses its note; needs `--compact-at`. |
 | `--chat-template-file` | The model's own | A Jinja chat template to render every request with, in place of the model's. See [custom chat templates](models.md#custom-chat-templates). |
 | `--max-request-size` | `128M` | Largest HTTP request body. See [request limits](api.md#request-limits-and-timeouts). |
 | `--max-image-pixels` | `4194304` | Maximum resized pixels per image. An image's vision scratch grows with its patches (pixels / 256), to about 600 MiB at the default for Qwen's tower and about 500 MiB for Inkling 2's. For Inkling 2, which pads an image rather than resize it, pixels / 256 is the most 20-pixel patches an image keeps its size within: 16,384 at the default, which is 4,096 tokens or about 6.5 megapixels ([Vision](models.md#vision)). |
@@ -1598,6 +1601,37 @@ reasoning ends only where `<tool_call>` is followed by `\n<function=`: a stray
 on, and the request's `reasoning_tokens` can then exceed the budget. Only the
 end is forced, and a close the model selects itself before the budget ends the
 count. Text completions have no reasoning split and refuse a budget with 400.
+
+## Context compaction
+
+A long conversation otherwise reaches the window: the prompt and the reply no
+longer fit, and the request fails with `context_length_exceeded`. With
+`--compact-at`, the server compacts instead. When a rendered prompt leaves too
+little room for the reply, the older turns are replaced by a note and the
+newest ones stay word for word, in the leading system message. A note never
+separates a tool result from the call it answers, and the most recent user turn
+is always kept however long it is: a conversation that cannot shrink is sent as
+it came.
+
+- `--compact-at auto` compacts when the prompt plus the reply the request asks
+  for would pass the window minus 1024 tokens; `--compact-at 0.75` compacts once
+  the prompt reaches that share of the window. Unset, nothing compacts.
+- `--compact-keep N` is how many rendered tokens of the newest turns stay; a
+  quarter of the window, at most 20,000, without it.
+- The note is the server's own request: the removed turns and one instruction,
+  greedy, `none` reasoning and background priority, at most 1024 tokens. Its
+  transcript keeps the conversation's start and its end when it does not fit
+  that request's prompt.
+- `--compact-memory DIR` keeps notes on disk, one per conversation and removed
+  run, so the same conversation compacts to the same note without generating it
+  again.
+- Each compaction prints one console line, `Compacted · N turns into a note ·
+  before → after tokens`.
+
+Compaction applies to Chat Completions, Responses and Messages (converted to
+Chat); text completions take the prompt as given. The note travels inside the
+conversation, so a client that sends the compacted conversation back carries it
+with its marker.
 
 ## Agent launchers
 

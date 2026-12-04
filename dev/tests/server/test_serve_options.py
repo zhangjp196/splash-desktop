@@ -299,6 +299,26 @@ OPTIONS = {
     ),
     "--allow-idle-sleep": ([(["--allow-idle-sleep"], True)], []),
     "--loop-guard": ([(["--loop-guard"], True)], []),
+    "--compact-at": values(
+        "--compact-at", {"auto": "auto", "0.5": 0.5}, ("0", "1", "1.5", "-0.5", "half")
+    ),
+    # Each needs --compact-at, which the accepted arguments carry.
+    "--compact-keep": (
+        [
+            (["--compact-keep=1", "--compact-at=auto"], 1),
+            (["--compact-keep=20000", "--compact-at=0.5"], 20000),
+        ],
+        [["--compact-keep=0"], ["--compact-keep=-1"], ["--compact-keep=many"]],
+    ),
+    "--compact-memory": (
+        [
+            (
+                ["--compact-memory=~/notes", "--compact-at=auto"],
+                Path("~/notes").expanduser().absolute(),
+            ),
+        ],
+        [["--compact-memory="], ["--compact-memory=  "]],
+    ),
     "--no-webui": ([(["--no-webui"], True)], []),
 }
 

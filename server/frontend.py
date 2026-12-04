@@ -11,9 +11,9 @@ from pathlib import Path
 
 from jinja2 import TemplateError
 
+from . import compaction, request_fields
 from . import images as image_input
 from . import protocol as wire
-from . import request_fields
 from .backend import Job, ReasoningRequest
 from .chat_format import REASONING_EFFORTS
 from .chat_messages import normalize_messages, template_messages
@@ -204,6 +204,9 @@ class Frontend:
         default_reasoning_effort=None,
         default_thinking_token_budget=None,
         sampling_defaults=None,
+        compact_at=None,
+        compact_keep=None,
+        compact_memory=None,
     ):
         # What the engine serves, from its Ready (backend.runtime.capabilities):
         # the context follows the latest engine (max_context); its lanes are
@@ -284,6 +287,33 @@ class Frontend:
         self.rejected_calls = RejectedCalls()
         # The schema keywords best-effort answers were generated without.
         self.unenforced_keywords = KeywordCounts()
+        # --compact-at: when a rendered request compacts ("auto" or the share
+        # of the window its prompt must reach), the tokens the newest turns
+        # keep (--compact-keep) and where notes are kept (--compact-memory).
+        if compact_at is not None and not (
+            compact_at == "auto"
+            or (
+                isinstance(compact_at, (int, float))
+                and not isinstance(compact_at, bool)
+                and 0.0 < compact_at < 1.0
+            )
+        ):
+            raise ValueError("invalid compact_at")
+        if compact_keep is not None and (
+            not isinstance(compact_keep, int)
+            or isinstance(compact_keep, bool)
+            or compact_keep <= 0
+        ):
+            raise ValueError("invalid compact_keep")
+        if compact_keep is not None and compact_at is None:
+            raise ValueError("compact_keep needs compact_at")
+        if compact_memory is not None and compact_at is None:
+            raise ValueError("compact_memory needs compact_at")
+        self.compact_at = compact_at
+        self.compact_keep = compact_keep
+        self.compact_memory = Path(compact_memory) if compact_memory is not None else None
+        if self.compact_memory is not None:
+            self.compact_memory.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     def accepts_model(self, model):
         """Whether a request may name `model`: a name the server answers to,
@@ -922,7 +952,15 @@ class Frontend:
                 "ignore_eos cannot be combined with constrained tool calls, "
                 "tool_choice none or structured output",
             )
+        requested = body.get("max_completion_tokens", body.get("max_tokens"))
         rendered = self._render_prompt(prompt, deadline)
+        compaction_report = None
+        if self.compact_at is not None:
+            # A conversation whose prompt would leave no room for the reply
+            # becomes its newest turns and a note (compaction.compact).
+            prompt, rendered, compaction_report = compaction.compact(
+                self, prompt, rendered, deadline, requested
+            )
         prompt_tokens, prepared_images = rendered.tokens, rendered.images
         image_positions, thinking = rendered.image_positions, rendered.thinking
         constraint = None
@@ -960,7 +998,6 @@ class Frontend:
                 prompt_tokens, prepared_images, image_positions
             )
         remaining_request_time(deadline)
-        requested = body.get("max_completion_tokens", body.get("max_tokens"))
         if output_field is None:
             # Chat takes either field; errors name the one the client sent.
             output_field = (
@@ -1005,6 +1042,7 @@ class Frontend:
             generation_prompt_tokens=rendered.generation_prompt_tokens,
             head_tokens=rendered.head_tokens,
             output_clamped_to_context=requested is not None and max_new < requested,
+            compaction=compaction_report,
         )
 
     def _call_openings(self, policy, thinking):

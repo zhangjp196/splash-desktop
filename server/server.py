@@ -1632,6 +1632,9 @@ def main():
             reasoning_effort=args.reasoning_effort,
             default_reasoning_effort=args.default_reasoning_effort,
             default_thinking_token_budget=args.thinking_token_budget,
+            compact_at=args.compact_at,
+            compact_keep=args.compact_keep,
+            compact_memory=args.compact_memory,
         )
         server.app = app
         server.server_activate()

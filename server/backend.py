@@ -172,6 +172,9 @@ class Job:
     # A chat request's reasoning options, which its Started line shows; None
     # for a request without a chat template.
     reasoning: ReasoningRequest | None = None
+    # --compact-at: what a compaction replaced and the note it wrote, or None
+    # (compaction.Compaction); the console line is printed as it happens.
+    compaction: object | None = None
     # The format a chat request's output is read in; None for a request
     # without a chat template.
     chat_format: ChatFormat | None = None
