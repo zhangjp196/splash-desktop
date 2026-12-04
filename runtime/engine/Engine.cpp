@@ -77,6 +77,10 @@ Engine::Engine(EngineConfig config, Cache &cache, model::Model &model,
     throw std::invalid_argument("the engine needs its memory governor");
   if (!std::isfinite(config_.decodeShare) || config_.decodeShare < 0.0)
     throw std::invalid_argument("decode share must be nonnegative and finite");
+  if (!std::isfinite(config_.prefillDutyPercent) ||
+      config_.prefillDutyPercent < 0.0 || config_.prefillDutyPercent > 100.0)
+    throw std::invalid_argument("prefill duty must be a percentage");
+  prefillPacer_.configure(config_.prefillDutyPercent);
   if (config_.spill.capable &&
       (!config_.spill.geometry.fullPageBytes || !config_.spill.geometry.slotBytes))
     throw std::invalid_argument("a target that can spill needs its page and slot sizes");
@@ -422,6 +426,16 @@ bool Engine::tick(double now) {
         unitWait_ = UnitWait{waitEnd.wait ? waitEnd.wait->since : now, *until};
       break;
     }
+    // A prefill command the pacer has no credit for waits for the next turn.
+    // It is the one that pins the GPU for seconds and heats the Mac with it,
+    // while the lanes that decode run regardless; excluding its lanes plans
+    // the rest of the work, exactly as a lane waiting for memory is left out
+    // above. A Mac at 100 percent never reaches this.
+    if (plan->kind == WorkKind::Prefill && !prefillPacer_.allows(now)) {
+      for (const BatchItem &item : plan->items)
+        excluded.push_back(item.requestId);
+      continue;
+    }
     // A command between its passes beside a lane of it that ended (a cancel,
     // a deadline) gives way, whole, to a plan of a higher priority than its
     // own, as at every point a lane yields (yieldsEndedLanes), and the tick
@@ -668,6 +682,10 @@ EngineSnapshot Engine::snapshot() const {
          .kvMode = active.kvMode});
   }
   std::ranges::sort(result.activeRequests, {}, &ActiveRequestSnapshot::id);
+  result.throttle.dutyPercent = prefillPacer_.dutyPercent();
+  result.throttle.thermalScale = prefillPacer_.thermalScale();
+  result.throttle.pacedWaits = prefillPacer_.pacedWaits();
+  result.throttle.pacedWaitMilliseconds = prefillPacer_.pacedWaitMilliseconds();
   return result;
 }
 
@@ -2072,6 +2090,11 @@ void Engine::apply(const Pending &command, std::span<const ModelStepResult> resu
         active.gapSince.prefillMilliseconds += wallMilliseconds;
       }
   scheduler_.complete(plan, schedulerResults, sample, now);
+  // A prefill's own GPU time is what the next one waits out (PrefillPacer):
+  // a command that kept the GPU for 1600 ms at a duty of 60 percent is
+  // followed by about a second in which prefill does not start.
+  if (plan.kind == WorkKind::Prefill)
+    prefillPacer_.record(now, cycleMilliseconds);
   if (plan.kind == WorkKind::Prefill && plan.passes > 1)
     settleEnded(passCommand_.passCompleted(plan));
   events_.batchCompleted(plan.kind, plan.width(), inputTokens, outputTokens,

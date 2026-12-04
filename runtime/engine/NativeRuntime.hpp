@@ -94,6 +94,10 @@ public:
   [[nodiscard]] bool engineHealthy() const noexcept { return engineHealthy_; }
   // Before Ready: the model's command limits changed (Engine::refreshCommandLimits).
   void refreshCommandLimits() noexcept { core_.refreshCommandLimits(); }
+  // The prefill throttle, which the bootstrap drives from the thermal state it
+  // samples (Engine::setThermalScale, Engine::pacesPrefill).
+  void setThermalScale(double scale) noexcept { core_.setThermalScale(scale); }
+  [[nodiscard]] bool pacesPrefill() const noexcept { return core_.pacesPrefill(); }
   // Code and message of the failure that stopped the engine, for the log.
   [[nodiscard]] const std::string &engineFailure() const noexcept {
     return engineFailure_;

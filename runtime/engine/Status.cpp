@@ -672,6 +672,18 @@ void writeModelTiming(json::Writer &w, const model::ModelTelemetry &telemetry) {
   });
 }
 
+// The prefill throttle: what prefill may use of the wall time, what the Mac's
+// thermal state scaled that to, and what the pacer held back. A machine at
+// 100 percent reports waits of none, which is what it did.
+void writeThrottle(json::Writer &w, const engine::PrefillThrottleSnapshot &throttle) {
+  w.object([&] {
+    w.field("duty_percent", throttle.dutyPercent)
+        .field("thermal_scale", throttle.thermalScale)
+        .field("paced_waits", throttle.pacedWaits)
+        .field("paced_wait_ms", throttle.pacedWaitMilliseconds);
+  });
+}
+
 void writeScheduler(json::Writer &w, const engine::EngineSnapshot &core, uint32_t lanes) {
   const auto &scheduler = core.scheduler;
   w.object([&] {
@@ -903,6 +915,8 @@ std::string runtimeStatusJson(const StatusStart &start, const StatusSample &samp
     });
     w.key("scheduler");
     writeScheduler(w, core, plan.breakdown().maximumBatchWidth);
+    w.key("throttle");
+    writeThrottle(w, core.throttle);
     w.key("active_requests");
     writeActiveRequests(w, core, sample.kvSpill.has_value());
     w.object("requests", [&] {

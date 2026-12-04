@@ -244,9 +244,16 @@ std::string ServingRuntime::statusJson() {
 }
 
 void ServingRuntime::sampleThermalState() {
-  const std::string transition = thermalState_.update(queryThermalState());
+  const ThermalState state = queryThermalState();
+  const std::string transition = thermalState_.update(state);
   if (!transition.empty())
     logLine(transition);
+  // Pacing prefill is what answers a Mac that is hot, so the state decides how
+  // much of the configured duty to keep. A Mac with no pacing runs at its
+  // configured speed whatever the state reports, which is its behavior without
+  // this engine having a throttle at all.
+  if (nativeLoop_->pacesPrefill())
+    nativeLoop_->setThermalScale(prefillThermalScale(state));
   fanState_ = readFanState();
 }
 
