@@ -365,7 +365,6 @@ ENGINE_MM_SOURCES := \
 	runtime/ane/Program.mm \
 	runtime/model/SafetensorsCheckpoint.mm \
 	runtime/model/ExpertPriorityProfile.mm \
-	runtime/model/ExpertPriorityProfile.mm \
 	runtime/model/ModelDescriptor.mm \
 	runtime/engine/ThermalState.mm \
 	runtime/engine/RuntimeResources.mm \
