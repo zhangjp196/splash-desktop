@@ -360,6 +360,13 @@ struct MetalMemoryStats {
   // allocations and pipeline creation, on host-side retirement and whenever
   // admission refreshes the stats.
   uint64_t devicePeakAllocatedBytes = 0;
+
+  // This process's physical footprint (phys_footprint, compressed pages
+  // included). Unlike the allocated counters above it is host memory the
+  // engine actually occupies, so it falls when weight pages are released
+  // back to the system on an idle engine.
+  uint64_t hostPhysicalBytes = 0;
+  uint64_t peakHostPhysicalBytes = 0;
 };
 
 #ifdef __OBJC__

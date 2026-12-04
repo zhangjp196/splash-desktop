@@ -36,9 +36,24 @@
 
 #include <pthread.h>
 #include <unistd.h>
+#include <mach/mach.h>
 
 namespace splash::metal {
 namespace {
+
+// The physical footprint this process actually occupies on the host, counting
+// compressed and swapped pages. Allocated Metal buffers reserve address space
+// the kernel is free to reclaim, so this is the only counter that answers
+// "how much memory does the idle engine still hold".
+uint64_t hostPhysicalFootprintBytes() noexcept {
+    task_vm_info_data_t info = {};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    const kern_return_t result = task_info(
+        mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info),
+        &count);
+    if (result != KERN_SUCCESS) return 0;
+    return static_cast<uint64_t>(info.phys_footprint);
+}
 
 // The accelerator entry that backs a Metal device publishes gpu-core-count.
 // The device's registry ID names that entry or a child of it; the first
@@ -474,6 +489,8 @@ struct BackendAsyncState {
     __strong id<MTLDevice> device = nil;
     mutable std::atomic<uint64_t> deviceCurrentAllocatedBytes{0};
     mutable std::atomic<uint64_t> devicePeakAllocatedBytes{0};
+    mutable std::atomic<uint64_t> hostPhysicalBytes{0};
+    mutable std::atomic<uint64_t> peakHostPhysicalBytes{0};
     std::atomic<bool> healthy{true};
     mutable std::mutex healthMutex;
     std::string healthReason;
@@ -493,6 +510,14 @@ struct BackendAsyncState {
         uint64_t current = static_cast<uint64_t>(device.currentAllocatedSize);
         deviceCurrentAllocatedBytes.store(current, std::memory_order_relaxed);
         raisePeak(devicePeakAllocatedBytes, current);
+    }
+
+    // The host footprint is a pure host-side query; status refreshes it here
+    // so it never adds a GPU barrier of its own.
+    void sampleHostPhysical() const noexcept {
+        const uint64_t physical = hostPhysicalFootprintBytes();
+        hostPhysicalBytes.store(physical, std::memory_order_relaxed);
+        raisePeak(peakHostPhysicalBytes, physical);
     }
 
     [[noreturn]] void throwUnhealthy() const {
@@ -2751,6 +2776,10 @@ MetalMemoryStats MetalBackend::memoryStats() const noexcept {
     // command on some Apple GPUs. Every allocation and command lifecycle
     // boundary already samples it, so status must use the cached atomic value
     // rather than turning a control-plane query into a GPU barrier.
+    //
+    // The host footprint is a host-side read that cannot block the GPU, so it
+    // is refreshed here in place.
+    impl_->asyncState->sampleHostPhysical();
     return {
         impl_->accounting->allocatedBytes.load(std::memory_order_relaxed),
         impl_->accounting->peakAllocatedBytes.load(std::memory_order_relaxed),
@@ -2758,6 +2787,8 @@ MetalMemoryStats MetalBackend::memoryStats() const noexcept {
             std::memory_order_relaxed),
         impl_->asyncState->devicePeakAllocatedBytes.load(
             std::memory_order_relaxed),
+        impl_->asyncState->hostPhysicalBytes.load(std::memory_order_relaxed),
+        impl_->asyncState->peakHostPhysicalBytes.load(std::memory_order_relaxed),
     };
 }
 

@@ -842,7 +842,9 @@ std::string runtimeStatusJson(const StatusStart &start, const StatusSample &samp
     w.object("memory_actual", [&] {
       w.field("allocated_bytes", metalMemory.allocatedBytes)
           .field("current_bytes", currentBytes)
-          .field("peak_bytes", peakBytes);
+          .field("peak_bytes", peakBytes)
+          .field("physical_bytes", metalMemory.hostPhysicalBytes)
+          .field("peak_physical_bytes", metalMemory.peakHostPhysicalBytes);
     });
     w.key("memory_governor");
     writeMemoryGovernor(w, memoryGovernor);
