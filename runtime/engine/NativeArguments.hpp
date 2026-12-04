@@ -59,6 +59,9 @@ struct NativeArguments final {
   // --cached-states exact: cached states keep stateFormat, not codes.
   bool exactCachedStates = false;
   double decodeShare = EngineConfig{}.decodeShare;
+  // --prefill-duty PERCENT: the share of wall time prefill may keep the GPU
+  // busy, 100 for no pacing at all.
+  double prefillDutyPercent = EngineConfig{}.prefillDutyPercent;
   uint32_t maxImagePatches = ops::kMaximumImagePatches;
   // --idle-release SECONDS|off, infinite for off.
   double idleReleaseSeconds = RuntimeResourcesConfig{}.idleReleaseSeconds;

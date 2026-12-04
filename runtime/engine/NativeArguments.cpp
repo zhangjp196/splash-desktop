@@ -74,6 +74,18 @@ double parseDecodeShare(std::string_view value) {
   return result;
 }
 
+// PERCENT, the share of wall time prefill may keep the GPU busy. A duty the
+// pacer could not honor is refused here rather than clamped silently, since a
+// quiet Mac asked for 5 percent would otherwise run at the floor unannounced.
+double parsePrefillDuty(std::string_view value) {
+  double result = 0.0;
+  if (!parseFinite(value, result) || result < kMinimumPrefillDutyPercent ||
+      result > 100.0)
+    throw UsageError("--prefill-duty requires a percentage from " +
+                     std::to_string(int(kMinimumPrefillDutyPercent)) + " to 100");
+  return result;
+}
+
 // BYTES|auto|off, as the server writes the memory of a store of streamed
 // weights (--expert-memory, --ple-memory).
 StreamedSetting parseStreamedSetting(std::string_view option, std::string_view value) {
@@ -145,6 +157,8 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       result.exactCachedStates = value == "exact";
     } else if (option == "--decode-share") {
       result.decodeShare = parseDecodeShare(value);
+    } else if (option == "--prefill-duty") {
+      result.prefillDutyPercent = parsePrefillDuty(value);
     } else if (option == "--max-image-patches") {
       result.maxImagePatches = parseMaxImagePatches(value);
     } else if (option == "--persistent-cache") {

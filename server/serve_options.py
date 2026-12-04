@@ -40,6 +40,10 @@ DEFAULT_QUEUE_SIZE = 32
 # (SPLASH_MAXIMUM_BATCH_WIDTH).
 DEFAULT_CONCURRENT_REQUESTS = 4
 MAX_CONCURRENT_REQUESTS = 8
+# The least prefill duty the engine's pacer can honor
+# (PrefillPacer.hpp: kMinimumPrefillDutyPercent): below it a prompt would
+# never finish in a useful time, so the engine refuses rather than clamp.
+MIN_PREFILL_DUTY = 10.0
 # The port both commands serve on unless --port names another, or for the
 # launcher SPLASH_PORT does.
 DEFAULT_PORT = 8000
@@ -341,6 +345,18 @@ def parse_decode_share(value):
     if not math.isfinite(share) or share < 0:
         raise argparse.ArgumentTypeError("must be a nonnegative number such as 0.5")
     return share
+
+
+def parse_prefill_duty(value):
+    try:
+        duty = float(value)
+    except ValueError:
+        duty = math.nan
+    if not math.isfinite(duty) or not MIN_PREFILL_DUTY <= duty <= 100:
+        raise argparse.ArgumentTypeError(
+            f"must be a percentage from {MIN_PREFILL_DUTY:g} to 100"
+        )
+    return duty
 
 
 def parse_max_image_pixels(value):
@@ -983,6 +999,19 @@ SERVE_OPTIONS = (
             "decode (default: 0.5; 0 alternates one command each)",
         ),
         engine=EngineArgument("--decode-share"),
+    ),
+    ServeOption(
+        "--prefill-duty",
+        "requests",
+        dict(
+            type=parse_prefill_duty,
+            default=None,
+            metavar="PERCENT",
+            help="the share of wall time prefill may keep the GPU busy, which "
+            "is what heats a Mac and what its fans answer; decode is never "
+            f"paced (default: 100, no pacing; from {MIN_PREFILL_DUTY:g})",
+        ),
+        engine=EngineArgument("--prefill-duty"),
     ),
     ServeOption(
         "--disable-ane",
