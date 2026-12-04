@@ -56,6 +56,40 @@ void writeAneFfn(json::Writer &w, const AneFfnSnapshot &split, uint64_t reruns) 
   });
 }
 
+// One per-fan field as a JSON array, in the order the machine numbers its
+// fans, so the arrays of one fan line up by index.
+template <typename Field>
+void writeFanArray(json::Writer &w, const FanState &fans, json::Key name,
+                   Field field) {
+  w.array(name, [&] {
+    for (const FanReading &fan : fans.fans)
+      w.value(fan.*field);
+  });
+}
+
+// The fans and the temperatures the Mac's SMC reports, and the hottest of
+// them. A Mac with no fans reports an empty list, and one whose SMC could not
+// be read reports available false: the engine serves either way.
+void writeFans(json::Writer &w, const FanState &fans) {
+  w.object([&] {
+    w.field("available", fans.available);
+    writeFanArray(w, fans, "speeds_rpm", &FanReading::rotationsPerMinute);
+    writeFanArray(w, fans, "minimum_rpm", &FanReading::minimumRotationsPerMinute);
+    writeFanArray(w, fans, "maximum_rpm", &FanReading::maximumRotationsPerMinute);
+    writeFanArray(w, fans, "target_rpm", &FanReading::targetRotationsPerMinute);
+    writeFanArray(w, fans, "modes", &FanReading::mode);
+    w.array("temperatures", [&] {
+      for (const TemperatureReading &reading : fans.temperatures) {
+        w.object([&] {
+          w.field("sensor", reading.key).field("celsius", reading.celsius);
+        });
+      }
+    });
+    w.field("hottest_sensor", fans.hottestKey)
+        .field("hottest_celsius", fans.hottestCelsius);
+  });
+}
+
 void writeBatch(json::Writer &w, const RuntimeBatchMetricsSnapshot &batch) {
   w.object([&] {
     w.field("valid", batch.valid)
@@ -782,6 +816,8 @@ std::string runtimeStatusJson(const StatusStart &start, const StatusSample &samp
         .field("maximum_context_tokens", core.maximumContextTokens)
         .field("memory_pressure", memoryPressureName(memoryGovernor.pressure))
         .field("thermal_state", thermalStateName(sample.thermalState));
+    w.key("fans");
+    writeFans(w, sample.fanState);
     w.object("admission", [&] {
       w.field("waiting", resourceWait.memory + resourceWait.concurrency)
           .field("waiting_memory", resourceWait.memory)

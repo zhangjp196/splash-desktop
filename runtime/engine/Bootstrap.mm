@@ -227,6 +227,7 @@ std::string ServingRuntime::statusJson() {
                       .memoryGovernor = resources_->memoryGovernor().snapshot(),
                       .aneFfn = resources_->aneFfnSnapshot(),
                       .thermalState = thermalState_.state(),
+                      .fanState = fanState_,
                       .loopMaxTickMilliseconds = loopMaxTick_(),
                       .streamedTable = resources_->streamedTableStats(),
                       .streamedExperts = resources_->streamedExpertStats()};
@@ -246,6 +247,7 @@ void ServingRuntime::sampleThermalState() {
   const std::string transition = thermalState_.update(queryThermalState());
   if (!transition.empty())
     logLine(transition);
+  fanState_ = readFanState();
 }
 
 RuntimeBootstrapReport ServingRuntime::requireWarmup(

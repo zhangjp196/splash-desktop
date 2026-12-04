@@ -2,6 +2,7 @@
 
 #include "engine/AneFfnStartup.hpp"
 #include "engine/Engine.hpp"
+#include "engine/FanState.hpp"
 #include "engine/MemoryAudit.hpp"
 #include "engine/MemoryGovernor.hpp"
 #include "engine/MemoryPlan.hpp"
@@ -69,6 +70,11 @@ struct StatusSample final {
   MemoryGovernorSnapshot memoryGovernor;
   AneFfnSnapshot aneFfn;
   ThermalState thermalState = ThermalState::Nominal;
+  // What the SMC reports of the Mac's fans and temperature sensors, sampled
+  // beside the thermal state: macOS can hold a Mac's fans at several thousand
+  // RPM with its CPU clusters past 90 degrees while still reporting nominal,
+  // so a quiet Mac cannot rely on the thermal state alone.
+  FanState fanState{};
   // The loop's longest tick, which its transport measures.
   double loopMaxTickMilliseconds = 0.0;
   std::optional<model::SparseRowStats> streamedTable;

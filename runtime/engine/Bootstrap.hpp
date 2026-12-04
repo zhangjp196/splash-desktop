@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AwakeClock.hpp"
+#include "engine/FanState.hpp"
 #include "engine/MemoryControl.hpp"
 #include "engine/NativeRuntime.hpp"
 #include "engine/RuntimeResources.hpp"
@@ -212,6 +213,8 @@ private:
     protocol::ReadyEvent ready_;
     RuntimeBootstrapReport report_;
     ThermalStateReporter thermalState_;
+    // The last SMC sample, taken beside the thermal state.
+    FanState fanState_;
     std::function<double()> loopMaxTick_;
 };
 
