@@ -1164,6 +1164,38 @@ class NativeBackend:
         self._cache_status(snapshot, restarts)
         return snapshot
 
+    def set_prefill_duty(self, percent, timeout=5.0):
+        """Changes the engine's prefill duty now, as `--prefill-duty` sets it
+        at a start: the share of wall time prefill may keep the GPU busy, which
+        is what heats a Mac and what its fans answer. Decode is never paced.
+
+        The engine clamps what its pacer cannot honor; the returned snapshot's
+        `throttle` says the duty it holds (`duty_percent`) and what the Mac's
+        thermal state scaled it to (`thermal_scale`).
+        """
+        with self.lock:
+            if self.closing:
+                raise self._closed_error_locked()
+        restarts = self.runtime.restart_count
+        try:
+            event = self.runtime.set_prefill_duty(percent, timeout=timeout)
+        except TimeoutError:
+            # The engine answers between commands: it is running a long one.
+            raise APIError(
+                503,
+                f"the engine did not answer within {timeout:g} s; retry shortly",
+                "engine_busy",
+            ) from None
+        except (
+            engine_runtime.EngineUnhealthy,
+            engine_runtime.ProtocolFatal,
+            engine_runtime.RuntimeClosed,
+        ) as error:
+            raise self.refusal() or self._api_error(error) from None
+        snapshot = self._decode_status_event(event)
+        self._cache_status(snapshot, restarts)
+        return snapshot
+
     def submit(self, job):
         state = None
 

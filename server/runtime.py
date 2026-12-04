@@ -774,12 +774,22 @@ class MultiplexedRuntime:
         them, as after the idle release."""
         return self._status(timeout, None, False, release=True)
 
+    def set_prefill_duty(
+        self, percent: float, timeout: float = 5.0
+    ) -> wire.StatusJsonEvent:
+        """Changes the engine's prefill duty now, as --prefill-duty sets it at
+        a start: the share of wall time prefill may keep the GPU busy. The
+        engine clamps what its pacer cannot honor; the status JSON that
+        answers shows the duty it holds (`throttle`: `duty_percent`)."""
+        return self._status(timeout, None, False, duty=percent)
+
     def _status(
         self,
         timeout: float,
         generation: int | None,
         fail_unanswered: bool,
         release: bool = False,
+        duty: float | None = None,
     ) -> wire.StatusJsonEvent:
         """Asks the engine of ``generation``, or the current one when None, so
         that a probe never measures a newer engine."""
@@ -797,11 +807,13 @@ class MultiplexedRuntime:
             waiter = _StatusWaiter()
             self._status_waiters[correlation_id] = waiter
         try:
-            encoded = wire.serialize_message(
-                wire.ReleaseRequestFrame(correlation_id)
-                if release
-                else wire.StatusRequestFrame(correlation_id)
-            )
+            if duty is not None:
+                message = wire.ThermalRequestFrame(correlation_id, duty)
+            elif release:
+                message = wire.ReleaseRequestFrame(correlation_id)
+            else:
+                message = wire.StatusRequestFrame(correlation_id)
+            encoded = wire.serialize_message(message)
             self._write_bytes(encoded, generation, deadline=deadline)
         except BaseException:
             with self._state_lock:

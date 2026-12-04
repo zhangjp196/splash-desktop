@@ -732,6 +732,42 @@ class FrontendHandler(BaseHTTPRequestHandler):
             200, {"prompt": self.app.apply_template(body, deadline=deadline)}
         )
 
+    def _post_thermal(self, body, deadline):
+        """Changes the running engine's prefill duty, as --prefill-duty sets it
+        at a start: the share of wall time prefill may keep the GPU busy, which
+        is what heats a Mac and what its fans answer. Decode is never paced.
+        The answer says the duty the engine holds, which is what its pacer
+        could honor."""
+        unknown = sorted(set(body) - {"prefill_duty_percent"})
+        if unknown:
+            raise RequestValidationError(
+                [field_error([unknown[0]], "unknown field", "value_error.extra")]
+            )
+        duty = body.get("prefill_duty_percent")
+        if (
+            isinstance(duty, bool)
+            or not isinstance(duty, (int, float))
+            or not math.isfinite(duty)
+            or not serve_options.MIN_PREFILL_DUTY <= duty <= 100
+        ):
+            raise RequestValidationError(
+                [
+                    field_error(
+                        ["prefill_duty_percent"],
+                        "must be a percentage from "
+                        f"{serve_options.MIN_PREFILL_DUTY:g} to 100",
+                    )
+                ]
+            )
+        throttle = self.app.backend.set_prefill_duty(float(duty)).get("throttle") or {}
+        self.send_json(
+            200,
+            {
+                "prefill_duty_percent": throttle.get("duty_percent", float(duty)),
+                "throttle": throttle,
+            },
+        )
+
     def _post_memory_release(self, body, deadline):
         weights = self.app.backend.release_weights().get("weights") or {}
         # A restore leaves the weights released until its last image is back.
@@ -1050,6 +1086,7 @@ ROUTES = {
     ("POST", "/v1/memory/release"): Route(
         FrontendHandler._post_memory_release, fieldless=True
     ),
+    ("POST", "/v1/thermal"): Route(FrontendHandler._post_thermal),
 }
 
 

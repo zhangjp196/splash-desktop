@@ -148,6 +148,7 @@ def client_messages():
         "status_request": p.StatusRequestFrame(808),
         "release_request": p.ReleaseRequestFrame(808),
         "stop": p.StopFrame(91),
+        "thermal_request": p.ThermalRequestFrame(808, 55.0),
     }
 
 
@@ -362,6 +363,17 @@ class ProtocolPythonTests(unittest.TestCase):
         for name, event in engine_events().items():
             with self.subTest(name=name):
                 self.assertEqual(decode_event(golden[name]), event)
+
+    def test_a_thermal_request_carries_a_finite_duty(self):
+        """The engine ignores a duty that is not a number, which would leave a
+        caller's change silently unapplied: the encoder refuses to write one."""
+        for duty in (float("nan"), float("inf"), float("-inf"), "55", True, None):
+            with self.subTest(duty=duty):
+                self.assert_protocol_error(
+                    p.FailureClass.PROTOCOL_FATAL,
+                    p.IssueCode.INVALID_SAMPLING,
+                    lambda: p.serialize_message(p.ThermalRequestFrame(808, duty)),
+                )
 
     def test_the_server_times_the_engine_by_its_own_budgets(self):
         """SUPERVISION is runtime/Supervision.hpp's, as the golden's

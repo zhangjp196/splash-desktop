@@ -37,6 +37,7 @@ enum class FrameType : uint16_t {
   StatusRequest = 0x0004,
   ReleaseRequest = 0x0005,
   Stop = 0x0006,
+  ThermalRequest = 0x0007,
 
   Ready = 0x0100,
   Start = 0x0101,
@@ -204,6 +205,7 @@ struct RequestFrame {
 //   StatusRequest  u64 correlationId
 //   ReleaseRequest u64 correlationId
 //   Stop           u64 requestId
+//   ThermalRequest u64 correlationId, f64 prefillDutyPercent
 //   Ready          u32 maxConcurrentRequests, u32 maxContextTokens, u8 vision,
 //                  u32 vocabularySize, u32 maskRows, u32 stop token count,
 //                  u32 stop tokens
@@ -257,6 +259,18 @@ struct ReleaseRequestFrame {
   uint64_t correlationId = 0;
 
   bool operator==(const ReleaseRequestFrame &) const = default;
+};
+
+// --prefill-duty at runtime: the share of wall time prefill may keep the GPU
+// busy, as the start's argument sets it. The engine clamps what its pacer
+// cannot honor and ignores a value that is not a number. The answer is a
+// StatusJson with the same correlationId, whose `throttle` section tells the
+// caller the duty the engine holds.
+struct ThermalRequestFrame {
+  uint64_t correlationId = 0;
+  double prefillDutyPercent = 100.0;
+
+  bool operator==(const ThermalRequestFrame &) const = default;
 };
 
 // The client matched a stop condition: the engine finishes the request as
@@ -454,7 +468,7 @@ struct StartFailedEvent {
 
 using ClientMessage = std::variant<RequestFrame, CancelFrame, MaskResponseFrame,
                                    StatusRequestFrame, ReleaseRequestFrame,
-                                   StopFrame>;
+                                   StopFrame, ThermalRequestFrame>;
 using EngineEvent =
     std::variant<ReadyEvent, StartEvent, PromptProgressEvent, TokensEvent,
                  MaskRequestEvent, DoneEvent, ErrorEvent, StatusJsonEvent,

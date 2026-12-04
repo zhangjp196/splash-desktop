@@ -13,6 +13,7 @@ _REQUEST = struct.Struct("<QBBQQIIIffIffffQIIIQQIIII")
 _IMAGE_SPAN = struct.Struct("<IIIIIIQQ")
 _MASK_RESPONSE = struct.Struct("<QQII")
 _ID = struct.Struct("<Q")
+_THERMAL_REQUEST = struct.Struct("<Qd")
 
 
 def request_frame(**overrides) -> wire.RequestFrame:
@@ -282,6 +283,8 @@ def decode_client_frame(
             return wire.ReleaseRequestFrame(*_ID.unpack(payload))
         case wire.FrameType.STOP:
             return wire.StopFrame(*_ID.unpack(payload))
+        case wire.FrameType.THERMAL_REQUEST:
+            return wire.ThermalRequestFrame(*_THERMAL_REQUEST.unpack(payload))
     raise ValueError(f"frame type {frame_type:#06x} is not a client frame")
 
 

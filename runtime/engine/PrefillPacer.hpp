@@ -38,10 +38,13 @@ public:
   // the engine's configuration and again whenever a running engine's duty is
   // changed, so it also accepts a value that differs from the one before it.
   void configure(double percent) noexcept {
-    duty_ = std::clamp(percent, 0.0, 100.0) / 100.0;
+    percent_ = std::clamp(percent, 0.0, 100.0);
+    duty_ = percent_ / 100.0;
   }
 
-  [[nodiscard]] double dutyPercent() const noexcept { return duty_ * 100.0; }
+  // The configured duty, as it was asked for: /status and the answer to a
+  // change report the percentage itself, not a share of one scaled back.
+  [[nodiscard]] double dutyPercent() const noexcept { return percent_; }
 
   // Whether pacing can hold a command back at all; a caller at 100 percent
   // skips the pacer entirely.
@@ -123,6 +126,7 @@ private:
     lastMilliseconds_ = nowMilliseconds;
   }
 
+  double percent_ = 100.0;
   double duty_ = 1.0;
   double thermalScale_ = 1.0;
   double creditMilliseconds_ = 0.0;

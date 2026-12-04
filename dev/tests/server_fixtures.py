@@ -86,6 +86,16 @@ RELEASED_WEIGHTS = {
     "restore_failures": 0,
 }
 
+# The throttle section an engine answers a prefill duty change with: the duty
+# it holds, what the Mac's thermal state scaled it to, and what the pacer held
+# back.
+THROTTLE = {
+    "duty_percent": 55.0,
+    "thermal_scale": 1.0,
+    "paced_waits": 0,
+    "paced_wait_ms": 0.0,
+}
+
 
 def stays_connected():
     """Whether the client of a request prepared directly has left: never."""
@@ -478,6 +488,8 @@ class FakeRuntime:
         self.status_event = native_peer.status_event()
         self.release_event = native_peer.status_event(weights=RELEASED_WEIGHTS)
         self.release_calls = 0
+        self.thermal_event = native_peer.status_event(throttle=dict(THROTTLE))
+        self.thermal_calls = []
         self.threads = []
 
     @property
@@ -504,6 +516,12 @@ class FakeRuntime:
         if not self.ready:
             raise engine_runtime.EngineUnhealthy("native process is not ready")
         return self.release_event
+
+    def set_prefill_duty(self, percent, timeout=5.0):
+        self.thermal_calls.append(percent)
+        if not self.ready:
+            raise engine_runtime.EngineUnhealthy("native process is not ready")
+        return self.thermal_event
 
     def submit(self, request, *, on_event=None, on_complete=None):
         if self.pending_count >= self.pending_limit:

@@ -29,6 +29,7 @@ constexpr uint64_t kRequestEndFixedBytes = 8;
 constexpr uint64_t kMaskResponseFixedBytes = 24;
 constexpr uint64_t kStatusRequestFixedBytes = 8;
 constexpr uint64_t kReleaseRequestFixedBytes = 8;
+constexpr uint64_t kThermalRequestFixedBytes = 16;
 constexpr uint64_t kReadyFixedBytes = 21;
 constexpr uint64_t kStartFixedBytes = 27;
 constexpr uint64_t kPromptProgressFixedBytes = 20;
@@ -99,6 +100,8 @@ std::optional<PayloadBounds> payloadBounds(FrameType type,
     return bounded(kStatusRequestFixedBytes, kStatusRequestFixedBytes);
   case FrameType::ReleaseRequest:
     return bounded(kReleaseRequestFixedBytes, kReleaseRequestFixedBytes);
+  case FrameType::ThermalRequest:
+    return bounded(kThermalRequestFixedBytes, kThermalRequestFixedBytes);
   default:
     // The engine never receives an event.
     return std::nullopt;
@@ -139,6 +142,7 @@ bool clientFrameType(uint16_t raw, FrameType &type) {
   case FrameType::StatusRequest:
   case FrameType::ReleaseRequest:
   case FrameType::Stop:
+  case FrameType::ThermalRequest:
     type = static_cast<FrameType>(raw);
     return true;
   default:
@@ -249,6 +253,14 @@ public:
     if (!u32(bits))
       return false;
     value = std::bit_cast<float>(bits);
+    return true;
+  }
+
+  bool f64(double &value) {
+    uint64_t bits = 0;
+    if (!u64(bits))
+      return false;
+    value = std::bit_cast<double>(bits);
     return true;
   }
 
@@ -970,6 +982,18 @@ ProtocolResult<ClientMessage> decodeReleaseRequest(const Frame &frame) {
   return success(ClientMessage{request});
 }
 
+ProtocolResult<ClientMessage> decodeThermalRequest(const Frame &frame) {
+  Reader reader(frame.payload);
+  ThermalRequestFrame request;
+  if (!reader.u64(request.correlationId) ||
+      !reader.f64(request.prefillDutyPercent) || reader.remaining()) {
+    return failure<ClientMessage>(
+        makeIssue(FailureClass::ProtocolFatal, IssueCode::InvalidPayloadLength,
+                  0, "thermal request payload has an invalid length"));
+  }
+  return success(ClientMessage{request});
+}
+
 std::string_view frameTypeName(FrameType type) {
   switch (type) {
   case FrameType::Request:
@@ -982,6 +1006,8 @@ std::string_view frameTypeName(FrameType type) {
     return "status_request";
   case FrameType::ReleaseRequest:
     return "release_request";
+  case FrameType::ThermalRequest:
+    return "thermal_request";
   case FrameType::Stop:
     return "stop";
   case FrameType::Ready:
@@ -1121,6 +1147,8 @@ ProtocolResult<ClientMessage> decodeFrame(Frame &&frame,
       return decodeStatusRequest(frame);
     case FrameType::ReleaseRequest:
       return decodeReleaseRequest(frame);
+    case FrameType::ThermalRequest:
+      return decodeThermalRequest(frame);
     case FrameType::Stop:
       return decodeRequestEnd<StopFrame>(frame);
     default:

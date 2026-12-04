@@ -236,6 +236,7 @@ const std::vector<std::pair<std::string, ClientMessage>> &clientMessages() {
       {"status_request", StatusRequestFrame{808}},
       {"release_request", ReleaseRequestFrame{808}},
       {"stop", StopFrame{91}},
+      {"thermal_request", ThermalRequestFrame{808, 55.0}},
   };
   return messages;
 }

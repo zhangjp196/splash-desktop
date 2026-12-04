@@ -186,6 +186,8 @@ bool NativeRuntime::handle(protocol::ClientMessage &message) {
           return handleMask(typed);
         } else if constexpr (std::is_same_v<T, protocol::ReleaseRequestFrame>) {
           return handleRelease(typed);
+        } else if constexpr (std::is_same_v<T, protocol::ThermalRequestFrame>) {
+          return handleThermal(typed);
         } else if constexpr (std::is_same_v<T, protocol::StopFrame>) {
           return handleStop(typed);
         } else {
@@ -303,6 +305,15 @@ bool NativeRuntime::handleStatus(const protocol::StatusRequestFrame &status) {
 bool NativeRuntime::handleRelease(const protocol::ReleaseRequestFrame &release) {
   static_cast<void>(core_.releaseWeights(config_.monotonicMilliseconds()));
   return handleStatus(protocol::StatusRequestFrame{release.correlationId});
+}
+
+// The prefill duty changes now, as --prefill-duty sets it at a start: the
+// engine clamps what its pacer cannot honor and ignores a value that is not a
+// number, so a malformed frame never leaves it without one. The answer is the
+// status document, whose throttle section tells the caller the duty it holds.
+bool NativeRuntime::handleThermal(const protocol::ThermalRequestFrame &thermal) {
+  core_.setPrefillDutyPercent(thermal.prefillDutyPercent);
+  return handleStatus(protocol::StatusRequestFrame{thermal.correlationId});
 }
 
 bool NativeRuntime::handleMaskIssue(protocol::ProtocolIssue issue) {

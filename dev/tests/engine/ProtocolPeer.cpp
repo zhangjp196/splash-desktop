@@ -19,6 +19,7 @@ public:
   void u32(uint32_t value) { little(value, 4); }
   void u64(uint64_t value) { little(value, 8); }
   void f32(float value) { u32(std::bit_cast<uint32_t>(value)); }
+  void f64(double value) { u64(std::bit_cast<uint64_t>(value)); }
   void words(const std::vector<uint32_t> &values) {
     for (uint32_t value : values)
       u32(value);
@@ -147,6 +148,12 @@ FrameType write(Writer &out, const StatusRequestFrame &request) {
 FrameType write(Writer &out, const ReleaseRequestFrame &request) {
   out.u64(request.correlationId);
   return FrameType::ReleaseRequest;
+}
+
+FrameType write(Writer &out, const ThermalRequestFrame &request) {
+  out.u64(request.correlationId);
+  out.f64(request.prefillDutyPercent);
+  return FrameType::ThermalRequest;
 }
 
 FrameType write(Writer &out, const StopFrame &stop) {

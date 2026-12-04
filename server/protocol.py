@@ -60,6 +60,7 @@ _REQUEST_END = struct.Struct("<Q")
 _MASK_RESPONSE = struct.Struct("<QQII")
 _STATUS_REQUEST = struct.Struct("<Q")
 _RELEASE_REQUEST = struct.Struct("<Q")
+_THERMAL_REQUEST = struct.Struct("<Qd")
 # Concurrent requests, context, vision, vocabulary, mask rows, stop count.
 _READY = struct.Struct("<IIBIII")
 # Request, lane, matched prompt tokens, prefix tokens, state source, lost
@@ -105,6 +106,7 @@ class FrameType(IntEnum):
     STATUS_REQUEST = 0x0004
     RELEASE_REQUEST = 0x0005
     STOP = 0x0006
+    THERMAL_REQUEST = 0x0007
 
     READY = 0x0100
     START = 0x0101
@@ -363,6 +365,17 @@ class ReleaseRequestFrame:
     correlation_id: int
 
 
+@dataclass(slots=True, frozen=True)
+class ThermalRequestFrame:
+    """--prefill-duty at runtime: the share of wall time prefill may keep the
+    GPU busy, as the start's argument sets it. The engine clamps what its
+    pacer cannot honor; answered by a status JSON with the same correlation
+    id, whose `throttle` section says the duty it holds."""
+
+    correlation_id: int
+    prefill_duty_percent: float
+
+
 # Sent before Ready once the engine holds its weights, as its warm-up begins
 # and as each step ends: on the first start after an update the warm-up also
 # prepares the GPU's programs, and the 27B's start then took 118 s on a 48 GB
@@ -575,6 +588,7 @@ ClientMessage: TypeAlias = (
     | StatusRequestFrame
     | ReleaseRequestFrame
     | StopFrame
+    | ThermalRequestFrame
 )
 EngineEvent: TypeAlias = (
     ReadyEvent
@@ -686,6 +700,17 @@ def _float32(value: object, label: str) -> float:
         return struct.unpack("<f", struct.pack("<f", value))[0]
     except (OverflowError, struct.error) as error:
         raise ValueError(f"{label} must be a float32 value") from error
+
+
+def _finite(value: object, label: str) -> float:
+    """A number the engine can act on: the engine ignores one that is not
+    finite, which would leave a caller's change silently unapplied."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a number")
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError(f"{label} must be a finite number")
+    return result
 
 
 def _sampling_values(sampling: SamplingParameters) -> tuple:
@@ -1130,6 +1155,17 @@ def _release_request_frame(request: ReleaseRequestFrame) -> bytearray:
     return frame
 
 
+def _thermal_request_frame(request: ThermalRequestFrame) -> bytearray:
+    try:
+        correlation_id = _u64(request.correlation_id, "thermal correlation id")
+        duty = _finite(request.prefill_duty_percent, "prefill duty percent")
+    except ValueError as error:
+        _fail_request(IssueCode.INVALID_SAMPLING, str(error))
+    frame = _frame(FrameType.THERMAL_REQUEST, _THERMAL_REQUEST.size)
+    _THERMAL_REQUEST.pack_into(frame, FRAME_HEADER_BYTES, correlation_id, duty)
+    return frame
+
+
 # What a request's fingerprint leaves out: what differs between a request and
 # its retry (its id, priority, deadlines and seed, random per request unless
 # the client sets it), and the pixels its image spans' digests name.
@@ -1176,6 +1212,8 @@ def serialize_message(message: ClientMessage) -> bytearray:
             return _status_request_frame(message)
         if isinstance(message, ReleaseRequestFrame):
             return _release_request_frame(message)
+        if isinstance(message, ThermalRequestFrame):
+            return _thermal_request_frame(message)
         if isinstance(message, StopFrame):
             return _request_end_frame(FrameType.STOP, message.request_id)
     except MemoryError as error:

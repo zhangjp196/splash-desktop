@@ -676,6 +676,35 @@ void testLoopNeedsItsComponents() {
   }, "the native engine loop lacks a component it needs", "a loop without its weights was built");
 }
 
+// --prefill-duty at runtime: a thermal request changes the duty the engine
+// paces prefill with and is answered with the status document, which reports
+// the duty it holds. A duty the pacer cannot honor is clamped to its floor,
+// and one that is not a number leaves the duty as it was.
+void testThermalRequestChangesThePrefillDuty() {
+  LoopFixture fixture;
+  engine::NativeRuntime &loop = fixture.loop;
+  loop.announceReady(protocol::peer::kTestReady);
+  std::optional<double> reported;
+  fixture.status = [&] {
+    reported = loop.statusSnapshot().throttle.dutyPercent;
+    return test::readyStatusJson();
+  };
+  auto dutyAfter = [&](uint64_t correlationId, double percent) {
+    reported.reset();
+    require(loop.receive(protocol::peer::serialize(
+                protocol::ThermalRequestFrame{correlationId, percent})) &&
+                test::answeredStatus(fixture, correlationId) && reported,
+            "a thermal request was not answered with a status document");
+    return *reported;
+  };
+  require(dutyAfter(78, 55.0) == 55.0, "the duty did not reach the engine");
+  require(dutyAfter(79, 1.0) == kMinimumPrefillDutyPercent,
+          "a duty below the pacer's floor was not clamped to it");
+  require(dutyAfter(80, std::numeric_limits<double>::quiet_NaN()) ==
+              kMinimumPrefillDutyPercent,
+          "a duty that is not a number changed the engine's duty");
+}
+
 // The loop refuses an empty status source.
 void testStatusNeedsASource() {
   test::TestKvStorage storage(8, 4096, 4);
@@ -1390,6 +1419,7 @@ std::span<const test::TestCase> wireTests() {
       {"testInvalidLimitsAreRejectedAtConstruction", testInvalidLimitsAreRejectedAtConstruction},
       {"testLoopNeedsItsComponents", testLoopNeedsItsComponents},
       {"testStatusNeedsASource", testStatusNeedsASource},
+      {"testThermalRequestChangesThePrefillDuty", testThermalRequestChangesThePrefillDuty},
       {"testRequestErrorKeepsFraming", testRequestErrorKeepsFraming},
       {"testCommandWatchdogAndPendingHealthWake", testCommandWatchdogAndPendingHealthWake},
       {"testDuplicateLiveRequestClosesWithoutAmbiguousError", testDuplicateLiveRequestClosesWithoutAmbiguousError},
