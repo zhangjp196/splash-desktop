@@ -42,6 +42,28 @@ class ThinkingTokenBudgetTests(unittest.TestCase):
     def frames(self, runtime):
         return [request.frame.thinking_budget for request in runtime.requests]
 
+    def test_the_loop_guard_closes_an_uncapped_thinking_block(self):
+        # --loop-guard: a thinking request that names no budget thinks
+        # uncapped, and the engine closes a repeated cycle at the end it
+        # carries, which the flag names.
+        harness, runtime = self.harness(loop_guard=True)
+        self.post(harness, "/v1/chat/completions", fixtures.chat_body(max_tokens=32))
+        frame = runtime.requests[-1].frame
+        self.assertEqual(frame.thinking_budget.tokens, wire.NO_THINKING_BUDGET)
+        self.assertEqual(frame.thinking_budget.end, (THINK_END_TOKEN_ID,))
+        self.assertTrue(frame.flags & wire.RequestFlag.LOOP_GUARD)
+
+    def test_a_named_budget_stands_beside_the_loop_guard(self):
+        harness, runtime = self.harness(loop_guard=True)
+        self.post(
+            harness,
+            "/v1/chat/completions",
+            fixtures.chat_body(max_tokens=32, thinking_token_budget=16),
+        )
+        frame = runtime.requests[-1].frame
+        self.assertEqual(frame.thinking_budget.tokens, 16)
+        self.assertTrue(frame.flags & wire.RequestFlag.LOOP_GUARD)
+
     def test_chat_and_responses_carry_the_budget_of_a_thinking_request(self):
         harness, runtime = self.harness()
         for budget_tokens in (0, 7, None, -1):

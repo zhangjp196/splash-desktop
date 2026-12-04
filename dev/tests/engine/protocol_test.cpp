@@ -963,7 +963,7 @@ void testRequestFlags() {
   RequestFrame progress = request;
   progress.flags |= kReturnProgressFlag;
   CHECK(test, roundTrip(progress) == progress);
-  for (const uint32_t flags : {1U << 2, 1U << 31, 0xffffffffU}) {
+  for (const uint32_t flags : {1U << 3, 1U << 31, 0xffffffffU}) {
     RequestFrame undefined = request;
     undefined.flags = flags;
     expectRequestIssue(test, undefined, IssueCode::InvalidEnumValue);
@@ -1004,6 +1004,12 @@ void testThinkingBudget() {
   longest.thinkingBudget->end.assign(kMaximumThinkingEndTokens, 198);
   longest.thinkingBudget->end.back() = 248069;
   CHECK(test, roundTrip(longest) == longest);
+  // A guarded request may think uncapped and still carry the end its guard
+  // closes a repeated cycle at.
+  RequestFrame guarded = exampleRequest();
+  guarded.flags |= splash::RequestLoopGuard;
+  guarded.thinkingBudget->tokens = kNoThinkingBudget;
+  CHECK(test, roundTrip(guarded) == guarded);
 
   const auto expectInvalidCount = [&](const std::vector<uint8_t> &bytes) {
     const auto decoded = decodeClient(bytes, kLimits);

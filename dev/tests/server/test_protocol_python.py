@@ -364,6 +364,28 @@ class ProtocolPythonTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(decode_event(golden[name]), event)
 
+    def test_a_guarded_request_may_think_uncapped(self):
+        """--loop-guard: the thinking budget may be the uncapped sentinel and
+        still carry the end its guard closes a repeated cycle at, which only a
+        guarded request may ask for."""
+        uncapped = p.ThinkingBudget(p.NO_THINKING_BUDGET, (248069,), 248069)
+        guarded = replace(
+            example_request(), flags=p.RequestFlag.LOOP_GUARD, thinking_budget=uncapped
+        )
+        encoded = p.serialize_message(guarded)
+        decoded = native_peer.decode_client_frame(
+            p.FrameType.REQUEST, bytes(encoded[p.FRAME_HEADER_BYTES :])
+        )
+        self.assertEqual(decoded.thinking_budget, uncapped)
+        self.assertTrue(decoded.flags & p.RequestFlag.LOOP_GUARD)
+        # Without the flag the sentinel and an end do not go together.
+        unguarded = replace(example_request(), thinking_budget=uncapped)
+        self.assert_protocol_error(
+            p.FailureClass.REQUEST_ERROR,
+            p.IssueCode.INVALID_COUNT,
+            lambda: p.serialize_message(unguarded),
+        )
+
     def test_a_thermal_request_carries_a_finite_duty(self):
         """The engine ignores a duty that is not a number, which would leave a
         caller's change silently unapplied: the encoder refuses to write one."""
@@ -949,7 +971,7 @@ class ProtocolPythonTests(unittest.TestCase):
         # scoring decides the output, fails the request.
         cases = [
             (replace(request, flags=flags), p.IssueCode.INVALID_ENUM_VALUE)
-            for flags in (1 << 2, 1 << 31, 0xFFFFFFFF, True, -1, 1 << 32, 1.0)
+            for flags in (1 << 3, 1 << 31, 0xFFFFFFFF, True, -1, 1 << 32, 1.0)
         ] + [
             (
                 replace(base, flags=p.RequestFlag.IGNORE_END_OF_SEQUENCE),

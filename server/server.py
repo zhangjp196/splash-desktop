@@ -1599,6 +1599,7 @@ def main():
             tokenizer,
             request_logger=print_request,
             thinking_end=thinking_end,
+            loop_guard=args.loop_guard,
         )
         # A server that serves nothing more stops as on SIGTERM and exits
         # ENGINE_STOPPED_STATUS below.

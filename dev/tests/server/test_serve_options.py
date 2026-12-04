@@ -298,6 +298,7 @@ OPTIONS = {
         ("", "two words", "key\n", "非ASCII"),
     ),
     "--allow-idle-sleep": ([(["--allow-idle-sleep"], True)], []),
+    "--loop-guard": ([(["--loop-guard"], True)], []),
     "--no-webui": ([(["--no-webui"], True)], []),
 }
 

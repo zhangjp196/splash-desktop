@@ -1125,6 +1125,7 @@ class Harness:
         allowed_origins=(),
         vision=True,
         thinking_end=None,
+        loop_guard=False,
         **frontend_options,
     ):
         self.tokenizer = tokenizer or FakeTokenizer()
@@ -1134,6 +1135,7 @@ class Harness:
             self.tokenizer,
             request_logger=request_logger,
             thinking_end=thinking_end,
+            loop_guard=loop_guard,
         )
         self.app = make_frontend(
             self.tokenizer,

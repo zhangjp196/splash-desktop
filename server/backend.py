@@ -528,10 +528,15 @@ class NativeBackend:
         wire.FinishReason.CANCELLED: "cancelled",
     }
 
-    def __init__(self, runtime, tokenizer, request_logger, thinking_end=None):
+    def __init__(
+        self, runtime, tokenizer, request_logger, thinking_end=None, loop_guard=False
+    ):
         self.runtime = runtime
         self.tokenizer = tokenizer
         self.request_logger = request_logger
+        # --loop-guard: a thinking block that repeats a short token cycle is
+        # ended early, so a reasoning loop does not run to the output limit.
+        self.loop_guard = loop_guard
         # What the engine selects where a thinking budget runs out
         # (thinking_end_tokens); None for the close of thinking alone, in
         # each job's chat format.
@@ -1087,6 +1092,10 @@ class NativeBackend:
             if job.constraint is not None
             else wire.ConstraintMode.NONE
         )
+        thinking = self._thinking_budget(job)
+        flags = job.flags
+        if thinking is not None and self.loop_guard:
+            flags |= wire.RequestFlag.LOOP_GUARD
         frame = wire.RequestFrame(
             request_id=0,
             priority=job.priority,
@@ -1101,9 +1110,9 @@ class NativeBackend:
             image_pixels=job.image_pixels,
             score_tokens=job.score_tokens,
             generation_prompt_tokens=job.generation_prompt_tokens,
-            flags=job.flags,
+            flags=flags,
             cache_salt=job.cache_salt,
-            thinking_budget=self._thinking_budget(job),
+            thinking_budget=thinking,
             head_tokens=job.head_tokens,
         )
         return engine_runtime.GenerationRequest(
@@ -1121,11 +1130,17 @@ class NativeBackend:
         the reasoning at a call-open token only where it begins the call's
         opening: a stray call-open token in the thinking ends the engine's
         count, and the reasoning can then run past the budget."""
-        if job.thinking_token_budget is None:
-            return None
         chat_format = job.chat_format
+        if job.thinking_token_budget is None:
+            # A guarded request thinks uncapped: the guard closes a repeated
+            # cycle at the end this budget carries, and nothing else does.
+            if not self.loop_guard or chat_format is None:
+                return None
+            tokens = wire.NO_THINKING_BUDGET
+        else:
+            tokens = job.thinking_token_budget
         return wire.ThinkingBudget(
-            job.thinking_token_budget,
+            tokens,
             self.thinking_end or (chat_format.think_end_id,),
             chat_format.call_open_id
             if job.may_call_tools and chat_format.calls_end_reasoning

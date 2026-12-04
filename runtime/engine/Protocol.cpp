@@ -841,8 +841,12 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
   }
   request.priority = static_cast<RequestPriority>(priority);
   request.constraint = static_cast<ConstraintMode>(constraint);
+  // A guarded request's thinking may run uncapped and still be closable: the
+  // guard ends a block that repeats a short cycle, at the end this budget
+  // carries. Without the guard, end tokens need a budget that runs out.
   if (thinking.tokens == kNoThinkingBudget &&
-      (thinkingEndCount || thinking.alsoEnds))
+      (thinkingEndCount || thinking.alsoEnds) &&
+      !(request.flags & RequestLoopGuard))
     return failure<ClientMessage>(
         requestIssue(IssueCode::InvalidCount, request.requestId,
                      "thinking end tokens need a thinking budget"));
@@ -896,7 +900,8 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
                      "image pixel, score or thinking end payload does not "
                      "match its counts"));
   }
-  if (thinking.tokens != kNoThinkingBudget)
+  if (thinking.tokens != kNoThinkingBudget || thinkingEndCount ||
+      thinking.alsoEnds)
     request.thinkingBudget = std::move(thinking);
   // The pixels are most of a large frame, so they stay in its buffer: the
   // words behind them are read, and moving the pixels to its front

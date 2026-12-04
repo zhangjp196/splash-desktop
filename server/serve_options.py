@@ -881,6 +881,17 @@ SERVE_OPTIONS = (
         needs="prompt_switches_reasoning",
     ),
     ServeOption(
+        "--loop-guard",
+        "api",
+        dict(
+            action="store_true",
+            default=False,
+            help="end a thinking block that repeats a short token cycle, so a "
+            "reasoning loop does not run to the output limit",
+        ),
+        needs="prompt_switches_reasoning",
+    ),
+    ServeOption(
         "--thinking-end-text",
         "api",
         dict(

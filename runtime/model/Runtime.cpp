@@ -9,6 +9,7 @@
 #include "model/ExpertStore.hpp"
 #include "model/KvBlockCache.hpp"
 #include "model/KvHistoryStream.hpp"
+#include "model/LoopGuard.hpp"
 #include "model/LookupProposals.hpp"
 #include "model/ModelPools.hpp"
 #include "model/QwenState.hpp"
@@ -379,6 +380,12 @@ struct Runtime::Impl {
     struct Thinking final {
       ThinkingBudget budget;
       uint32_t endSelected = 0;
+      // `--loop-guard` (RequestLoopGuard): the block's thinking tokens, watched
+      // for a run that repeats a short cycle, and whether the guard already
+      // ended it, so a reasoning loop does not run to the output limit.
+      LoopGuard guard;
+      bool guardFired = false;
+      bool loopGuarded = false;
     };
     std::optional<Thinking> thinking;
     // A constrained request's final prompt row, held from its prompt's end
@@ -1558,8 +1565,14 @@ struct Runtime::Impl {
     std::optional<ops::ThinkingCutoff> cutoff;
     if (entry.thinking) {
       const ThinkingBudget &budget = entry.thinking->budget;
+      // A guarded request may think uncapped (the frame's kNoThinkingBudget,
+      // UINT32_MAX sentinel): no row of a cycle starts its end, so a row at
+      // least a cycle's says that without the arithmetic past it overflowing.
+      const uint32_t row =
+          budget.tokens == std::numeric_limits<uint32_t>::max() ? kDecodeRows
+                                                                : budget.tokens;
       cutoff = ops::ThinkingCutoff{
-          budget.tokens,
+          row,
           std::span(budget.end).subspan(entry.thinking->endSelected),
           budget.alsoEnds, thinkingEndWaits(entry)};
     }
@@ -1644,18 +1657,33 @@ struct Runtime::Impl {
       throw std::logic_error("no selected token to commit");
     if (samplingPenalties(entry).active())
       ops::Sampling::countPenaltyTokens(penaltyWords(entry.stateLane), tokens);
+    bool guardFired = false;
     for (const uint32_t token : tokens) {
       if (!entry.thinking)
         break;
       ThinkingBudget &budget = entry.thinking->budget;
-      if (token == budget.end.back() || token == budget.alsoEnds)
+      if (token == budget.end.back() || token == budget.alsoEnds) {
         entry.thinking.reset();
-      else if (budget.tokens)
+        continue;
+      }
+      const bool thinkingToken = budget.tokens != 0;
+      if (budget.tokens)
         --budget.tokens;
       else if (token == budget.end[entry.thinking->endSelected])
         ++entry.thinking->endSelected;
       else if (!thinkingEndWaits(entry))
         throw std::logic_error("thinking went past its budget");
+      // The guard watches thinking tokens only: a selection whose cutoff
+      // already began the end is not a cycle of thought.
+      if (thinkingToken && entry.thinking->loopGuarded &&
+          !entry.thinking->guardFired && entry.thinking->guard.push(token))
+        guardFired = true;
+    }
+    // The selection that completed a cycle already ran under the old cutoff;
+    // the next one starts the end tokens, as a budget that ran out does.
+    if (guardFired && entry.thinking) {
+      entry.thinking->budget.tokens = 0;
+      entry.thinking->guardFired = true;
     }
     // The previous anchor and every selection before the new one are now
     // read (Request::tokens); its lookup index, which holds the previous
@@ -3762,8 +3790,11 @@ StateAdmission Runtime::beginAt(const ModelRequest &request, uint32_t stateLane)
   entry.sampling = request.sampling;
   entry.constraint = request.constraint;
   entry.flags = request.flags;
-  if (request.thinkingBudget)
-    entry.thinking = Impl::Request::Thinking{*request.thinkingBudget};
+  if (request.thinkingBudget) {
+    entry.thinking.emplace();
+    entry.thinking->budget = *request.thinkingBudget;
+    entry.thinking->loopGuarded = (request.flags & RequestLoopGuard) != 0;
+  }
   entry.scoreTokens.assign(request.scoreTokens.begin(),
                            request.scoreTokens.end());
   std::vector<Impl::ImageState> images;

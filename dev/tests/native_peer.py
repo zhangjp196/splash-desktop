@@ -246,8 +246,10 @@ def _decode_request(payload: bytes, patch: int) -> wire.RequestFrame:
         generation_prompt_tokens,
         wire.RequestFlag(flags),
         salt_lo | salt_hi << 64,
+        # A guarded request's sentinel is an uncapped budget that still carries
+        # the end its guard closes a repeated cycle at.
         None
-        if thinking_tokens == 0xFFFFFFFF
+        if thinking_tokens == 0xFFFFFFFF and not thinking_end
         else wire.ThinkingBudget(thinking_tokens, thinking_end, thinking_also_ends),
         head_tokens,
     )

@@ -217,11 +217,17 @@ class RequestFlag(IntFlag):
     IGNORE_END_OF_SEQUENCE = 1 << 0
     # Report the prompt's progress while it prefills (PromptProgressEvent).
     RETURN_PROGRESS = 1 << 1
+    # End a thinking block that repeats a short token cycle: the request's
+    # thinking budget may then be uncapped (NO_THINKING_BUDGET) and still carry
+    # the block's end, which only a guarded request may.
+    LOOP_GUARD = 1 << 2
 
 
 # A request with any other bit set is a request error.
 _REQUEST_FLAG_BITS = int(
-    RequestFlag.IGNORE_END_OF_SEQUENCE | RequestFlag.RETURN_PROGRESS
+    RequestFlag.IGNORE_END_OF_SEQUENCE
+    | RequestFlag.RETURN_PROGRESS
+    | RequestFlag.LOOP_GUARD
 )
 
 
@@ -287,6 +293,9 @@ class ThinkingBudget:
 
 # The request frame's thinking budget tokens without one.
 _NO_THINKING_BUDGET = 0xFFFFFFFF
+# An uncapped thinking budget, the frame's sentinel: a guarded request carries
+# it with the end its guard closes a repeated cycle at.
+NO_THINKING_BUDGET = _NO_THINKING_BUDGET
 
 
 @dataclass(slots=True, frozen=True)
@@ -969,7 +978,14 @@ def _validated_request(
         try:
             if scores:
                 raise ValueError("score requests take no thinking budget")
-            _integer(thinking.tokens, 0, _NO_THINKING_BUDGET - 1, "thinking budget")
+            # A guarded request may think uncapped: the guard ends a cycle at
+            # the end this budget carries.
+            most = (
+                _NO_THINKING_BUDGET
+                if request.flags & RequestFlag.LOOP_GUARD
+                else _NO_THINKING_BUDGET - 1
+            )
+            _integer(thinking.tokens, 0, most, "thinking budget")
             end = _words(thinking.end, "thinking end tokens")
             also_ends = _u32(thinking.also_ends, "thinking end token")
             if not 1 <= len(end) <= MAX_THINKING_END_TOKENS:
