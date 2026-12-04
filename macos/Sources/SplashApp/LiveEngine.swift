@@ -354,11 +354,6 @@ final class LiveEngine: ObservableObject {
             app.phase = .ready
             loadingProgress = nil
         }
-        if let speculation = object["speculation"] as? [String: Any] {
-            status.speculationProvider = speculation["provider"] as? String
-            status.speculationRows = speculation["proposal_rows"] as? Int
-            status.speculationFallback = speculation["fallback_reason"] as? String
-        }
         if let metrics = object["metrics"] as? [String: Any] {
             status.decodeTokensPerSecond = metrics["decode_tokens_per_second"] as? Double
             status.prefillTokensPerSecond = metrics["prefill_tokens_per_second"] as? Double
@@ -434,6 +429,10 @@ final class LiveEngine: ObservableObject {
            let budget = plan["budget"] as? [String: Any] {
             let configured = budget["configured_memory_limit_bytes"] as? UInt64
             status.configuredMemoryLimitBytes = (configured ?? 0) > 0 ? configured : nil
+            // A draft is the only thing the plan says about speculation: its
+            // weights are counted beside the target's, and none means the
+            // engine proposes no tokens of its own.
+            status.hasDraft = (budget["draft_weights_bytes"] as? UInt64 ?? 0) > 0
         }
         if let cache = object["cache"] as? [String: Any] {
             status.cacheHitRate = cache["hit_rate"] as? Double
@@ -457,10 +456,6 @@ final class LiveEngine: ObservableObject {
             // cache, so a cache that names no quota shows no bar.
             let quota = disk["limit_bytes"] as? UInt64
             status.diskCapacityBytes = (quota ?? 0) > 0 ? quota : nil
-        }
-        if let offload = object["idle_offload"] as? [String: Any] {
-            status.idleOffloadPasses = offload["passes"] as? Int ?? 0
-            status.idleOffloadBytes = offload["bytes"] as? UInt64
         }
         if let fans = object["fans"] as? [String: Any] {
             status.fansAvailable = fans["available"] as? Bool ?? false

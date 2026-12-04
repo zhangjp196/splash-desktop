@@ -174,7 +174,6 @@
 "live.weights.caption_off" = "空闲卸载已关闭";
 "live.weights.caption_restores" = "%@ · 已恢复 %d 次";
 "live.disk_cache" = "磁盘缓存";
-"live.caption.idle_offload" = "%d 次空闲落盘 · %@";
 "live.caption.disk_cache_off" = "已关闭：前缀只留在内存";
 "live.caption.disk_cache_on" = "已开启：前缀可跨重启保留";
 "live.hit_rate" = "请求级缓存命中率";
@@ -601,13 +600,12 @@
 "field.speculation" = "推测解码";
 "help.speculation" = "自动使用配置提供的草稿，没有则只跑目标模型；DFlash2 要求使用草稿。";
 "speculation.target_only" = "仅目标模型";
+"speculation.draft_loaded" = "已加载草稿";
 "speculation.auto" = "自动";
 "speculation.dflash2" = "DFlash2";
 "field.require_draft" = "必须使用草稿";
 "help.require_draft" = "草稿不可用时拒绝启动。";
 "live.speculation" = "推测解码";
-"live.caption.speculation_rows" = "每轮验证 %d 行";
-"live.caption.speculation_fallback" = "已回退：%@";
 
 // 应用级「设置」页：所有模型配置共用的项目。
 "view.settings" = "设置";

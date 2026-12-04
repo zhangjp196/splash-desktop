@@ -11,25 +11,14 @@ extension OverviewPane {
         guard let value, value > 0 else { return "" }
         return L10n.format(key, percent ? self.percent(value) : rate(value))
     }
-    func speculationLabel(_ provider: String?) -> String {
-        switch provider {
-        case "dflash2": return "DFlash2"
-        case "none": return L10n.string("speculation.target_only")
-        default: return provider ?? "—"
-        }
+    /// What the engine runs beside the target, as far as the status says:
+    /// a draft is named by its weights, and nothing else about the plan is
+    /// reported, so the label says only whether one is loaded.
+    func speculationLabel(_ hasDraft: Bool) -> String {
+        hasDraft ? L10n.string("speculation.draft_loaded")
+                 : L10n.string("speculation.target_only")
     }
 
-    /// The rows a cycle verifies and, when a requested draft fell back, why.
-    func speculationCaption(_ live: LiveStatus) -> String {
-        if let fallback = live.speculationFallback, !fallback.isEmpty {
-            return L10n.format("live.caption.speculation_fallback", fallback)
-        }
-        var parts: [String] = []
-        if let rows = live.speculationRows {
-            parts.append(L10n.format("live.caption.speculation_rows", rows))
-        }
-        return parts.joined(separator: " · ")
-    }
     /// The weights' idle release as one card, beside the memory they hold:
     /// resident, released (the next request pays to take them back), or
     /// restoring now. The caption names the timer and how many restores the
@@ -121,13 +110,5 @@ extension OverviewPane {
             let percentValue = capacity.map { 100.0 * Double(used!) / Double($0) } ?? 0
             return String(format: "%@ · %.0f%%", bytes(used), percentValue)
         }
-    }
-
-    func idleOffloadCaption(_ live: LiveStatus) -> String {
-        guard live.idleOffloadPasses > 0 || live.idleOffloadBytes != nil else { return "" }
-        let offloadBytes = live.idleOffloadBytes.map {
-            ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory)
-        } ?? "—"
-        return L10n.format("live.caption.idle_offload", live.idleOffloadPasses, offloadBytes)
     }
 }

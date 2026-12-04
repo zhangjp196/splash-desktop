@@ -92,11 +92,9 @@ struct LiveStatus: Equatable {
     var currentDecodeTokensPerSecond: Double?
     var currentPrefillTokensPerSecond: Double?
     var draftAcceptanceRate: Double?
-    /// The installed speculation plan the engine runs: provider, proposal
-    /// rows, and why a requested one fell back to none.
-    var speculationProvider: String?
-    var speculationRows: Int?
-    var speculationFallback: String?
+    /// Whether the engine holds a draft beside the target, which is all the
+    /// status says about speculation: the plan names no provider.
+    var hasDraft = false
     /// The engine's request latency histograms, in milliseconds. `samples` is
     /// the window the percentiles cover; zero means the engine has not
     /// completed a request since it started.
@@ -158,8 +156,6 @@ struct LiveStatus: Equatable {
     var suspended = 0
     var diskUsedBytes: UInt64?
     var diskCapacityBytes: UInt64?
-    var idleOffloadPasses = 0
-    var idleOffloadBytes: UInt64?
     var restarts = 0
     var capacityFailures = 0
     var metalFailures = 0

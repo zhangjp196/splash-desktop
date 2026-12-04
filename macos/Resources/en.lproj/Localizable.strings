@@ -174,7 +174,6 @@
 "live.weights.caption_off" = "idle unload off";
 "live.weights.caption_restores" = "%@ · %d restores";
 "live.disk_cache" = "Disk cache";
-"live.caption.idle_offload" = "%d idle offloads · %@";
 "live.caption.disk_cache_off" = "off: prefixes stay in memory";
 "live.caption.disk_cache_on" = "on: prefixes survive a restart";
 "live.hit_rate" = "Request cache hit rate";
@@ -604,13 +603,12 @@
 "field.speculation" = "Speculation";
 "help.speculation" = "Auto uses the draft the configuration provides, and serves the target alone when there is none; DFlash2 requires the draft.";
 "speculation.target_only" = "Target only";
+"speculation.draft_loaded" = "Draft loaded";
 "speculation.auto" = "Auto";
 "speculation.dflash2" = "DFlash2";
 "field.require_draft" = "Require draft";
 "help.require_draft" = "Refuse to start when the requested draft cannot be used.";
 "live.speculation" = "Speculation";
-"live.caption.speculation_rows" = "%d rows a cycle";
-"live.caption.speculation_fallback" = "fell back: %@";
 
 // The app-wide Settings tab: what every model configuration shares.
 "view.settings" = "Settings";

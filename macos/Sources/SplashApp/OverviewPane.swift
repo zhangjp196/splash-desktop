@@ -171,7 +171,7 @@ struct OverviewPane: View {
                     Text(verbatim: "·").foregroundStyle(SplashPalette.faint)
                     Label(tokens(live.contextTokens), systemImage: "text.alignleft")
                     Text(verbatim: "·").foregroundStyle(SplashPalette.faint)
-                    Label(speculationLabel(live.speculationProvider), systemImage: "sparkles")
+                    Label(speculationLabel(live.hasDraft), systemImage: "sparkles")
                 }
                 .font(.system(size: 10))
                 .foregroundStyle(SplashPalette.muted)

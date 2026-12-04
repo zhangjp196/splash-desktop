@@ -94,8 +94,8 @@ enum SelfCheck {
                 cacheHitRate: 0.68, kvDiskHitTokens: 96_000, kvDiskHitRate: 0.42,
                 reusedTokens: 128_000, stateDiskHits: 37, waiting: 2,
                 waitingMemory: 1, waitingConcurrency: 1, diskUsedBytes: 4_200_000_000,
-                diskCapacityBytes: 16_000_000_000, idleOffloadPasses: 3,
-                idleOffloadBytes: 2_400_000_000, capacityFailures: 1, metalFailures: 0,
+                diskCapacityBytes: 16_000_000_000, hasDraft: true,
+                capacityFailures: 1, metalFailures: 0,
                 fansAvailable: true, fanSpeeds: [1342, 3197],
                 fanMinimums: [1350, 1458], fanMaximums: [5349, 5777],
                 temperatures: [
