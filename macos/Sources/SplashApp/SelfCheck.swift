@@ -51,7 +51,6 @@ enum SelfCheck {
             sample.cacheDir = "~/Library/Caches/Splash/prefix-cache"
             sample.maxCacheDisk = "16G"
             sample.maxCacheDiskWrites = "32G"
-            sample.cacheIdleSpill = "30"
             sample.requestTimeout = "30m"
             sample.thinkingTokenBudget = "4096"
             sample.decodeShare = "0.5"
@@ -83,7 +82,7 @@ enum SelfCheck {
                 modelID: "mlx-community/Qwen3.8-27B-4bit",
                 contextTokens: 204800, decodeTokensPerSecond: 42.6,
                 prefillTokensPerSecond: 318.4, currentDecodeTokensPerSecond: 39.2,
-                currentPrefillTokensPerSecond: 302.1, draftAcceptanceRate: 0.72,
+                currentPrefillTokensPerSecond: 302.1,                 draftAcceptanceRate: 0.72, hasDraft: true,
                 ttftP50Milliseconds: 210, ttftP95Milliseconds: 480, ttftSamples: 121,
                 itlP50Milliseconds: 28, itlP95Milliseconds: 41, itlSamples: 4096,
                 submitted: 128, completed: 121, failed: 2, cancelled: 5,
@@ -94,7 +93,7 @@ enum SelfCheck {
                 cacheHitRate: 0.68, kvDiskHitTokens: 96_000, kvDiskHitRate: 0.42,
                 reusedTokens: 128_000, stateDiskHits: 37, waiting: 2,
                 waitingMemory: 1, waitingConcurrency: 1, diskUsedBytes: 4_200_000_000,
-                diskCapacityBytes: 16_000_000_000, hasDraft: true,
+                diskCapacityBytes: 16_000_000_000,
                 capacityFailures: 1, metalFailures: 0,
                 fansAvailable: true, fanSpeeds: [1342, 3197],
                 fanMinimums: [1350, 1458], fanMaximums: [5349, 5777],
@@ -165,9 +164,6 @@ enum SelfCheck {
         // unload is on for ten minutes.
         var passed = store.load() == ServerSettings.default
             && ServerSettings.default.unloadIdleWeights
-            && ServerSettings.default.residencySeconds == "600"
-            && !ServerSettings.default.responsivePrefill
-            && ServerSettings.default.prefillSliceMilliseconds == "1000"
 
         // Every setting must survive a round trip, and a second save replaces the
         // first instead of leaving it behind.
@@ -177,8 +173,6 @@ enum SelfCheck {
         edited.modelDirectory = "/tmp/selfcheck"
         edited.draftDirectory = "/tmp/selfcheck-draft"
         edited.draftMode = "folder"
-        edited.speculation = "dflash2"
-        edited.requireDraft = true
         edited.mmproj = "/tmp/selfcheck-mmproj.gguf"
         edited.port = 9123
         edited.lanAccess = true
@@ -198,18 +192,10 @@ enum SelfCheck {
         edited.sparseKvMemory = "1200M"
         edited.verifyRows = "all"
         edited.residencySeconds = "45"
-        edited.residencyKeepAlive = "5m"
-        edited.responsivePrefill = true
-        edited.prefillSliceMilliseconds = "750"
-        edited.cacheIdleSpill = "2m"
-        edited.cacheIdleEvict = false
         edited.cacheDir = "/tmp/splash-cache"
         edited.diskCache = false
         edited.maxCacheDisk = "64G"
         edited.maxCacheDiskWrites = "200G"
-        edited.cacheEvictionPreset = "custom"
-        edited.cacheEvictionPolicy = "lfu"
-        edited.cacheEvictionProtect = 3
         edited.maxRequestSize = "128M"
         edited.requestTimeout = "30m"
         edited.maxImagePixels = "1048576"
@@ -229,11 +215,16 @@ enum SelfCheck {
             && edited.rows.contains { $0.key == "modelMode" && $0.value == AppModel.ModelMode.local.rawValue }
             && edited.rows.contains { $0.key == "modelDirectory" && $0.value == "/tmp/selfcheck" }
             && edited.rows.contains { $0.key == "mmproj" && $0.value == "/tmp/selfcheck-mmproj.gguf" }
-            && edited.rows.contains { $0.key == "speculation" && $0.value == "dflash2" }
-            && edited.rows.contains { $0.key == "requireDraft" && $0.value == "1" }
-            && edited.rows.contains { $0.key == "cacheEvictionPreset" && $0.value == "custom" }
-            && edited.resolvedCacheEviction.policy == "lfu"
-            && edited.resolvedCacheEviction.protect == 3
+
+        // A local target still names a model the launcher takes: the
+        // configuration's repository ID when it holds one, else the folder in
+        // the form the parser requires.
+        passed = passed
+            && ServerSettings.localModelID(named: "owner/repo", directory: "/tmp/x") == "owner/repo"
+            && ServerSettings.localModelID(named: "", directory: "/tmp/Qwen 3.8") == "local/Qwen-3.8"
+            && ServerSettings.localModelID(named: "not a repo", directory: "/tmp/a--b")
+                == "local/a-b"
+            && ServerSettings.localModelID(named: "", directory: "/") == "local/model"
 
         var replaced = edited
         replaced.port = 8000
@@ -251,9 +242,6 @@ enum SelfCheck {
         broken.pleMemory = "-2G"
         broken.sparseKvMemory = "0"
         broken.verifyRows = "every"
-        broken.cacheEvictionPreset = "turbo"
-        broken.cacheEvictionPolicy = "random"
-        broken.cacheEvictionProtect = 9
         _ = store.save(broken)
         let repaired = store.load()
         passed = passed
@@ -266,9 +254,6 @@ enum SelfCheck {
             && repaired.pleMemory == ServerSettings.default.pleMemory
             && repaired.sparseKvMemory == ServerSettings.default.sparseKvMemory
             && repaired.verifyRows == ServerSettings.default.verifyRows
-            && repaired.cacheEvictionPreset == ServerSettings.First.cacheEvictionPreset
-            && repaired.cacheEvictionPolicy == ServerSettings.First.cacheEvictionPolicy
-            && repaired.cacheEvictionProtect == ServerSettings.First.cacheEvictionProtect
 
         // A configuration stored before a setting existed still decodes: a missing
         // key keeps its first-launch value instead of dropping the user's saved
@@ -285,9 +270,6 @@ enum SelfCheck {
             && decoded?.samplingDefaults == ServerSettings.First.samplingDefaults
             && decoded?.diskCache == ServerSettings.First.diskCache
             && decoded?.maxCacheDiskWrites == ServerSettings.First.maxCacheDiskWrites
-            && decoded?.cacheEvictionPreset == ServerSettings.First.cacheEvictionPreset
-            && decoded?.cacheEvictionPolicy == ServerSettings.First.cacheEvictionPolicy
-            && decoded?.cacheEvictionProtect == ServerSettings.First.cacheEvictionProtect
             && decoded?.lanAccess == ServerSettings.default.lanAccess
             && decoded?.allowedHosts == ServerSettings.default.allowedHosts
         // A configuration that turned the SSD cache off through its quota keeps
@@ -348,16 +330,6 @@ enum SelfCheck {
             && !ServerSettings.migrateLegacyResidency(
                 &chosenResidency, storedVersion: ServerSettings.currentVersion)
             && chosenResidency.residencySeconds == ServerSettings.legacyResidencySeconds
-
-        // A row set from before the slice's switch carries no row, so the value
-        // nobody chose reads as off rather than as this build's first-launch
-        // default: an update cannot turn slicing on behind the user's back.
-        var preSliceRows = ServerSettings.default.rows.filter { $0.key != "responsivePrefill" }
-        preSliceRows.removeAll { $0.key == "settingsVersion" }
-        preSliceRows.append((key: "settingsVersion", value: "3"))
-        passed = passed
-            && ServerSettings(rows: Dictionary(uniqueKeysWithValues: preSliceRows))
-                .responsivePrefill == false
 
         // The download source is the app's own setting, and the selfcheck's suite
         // keeps it out of the user's real preferences.
@@ -424,6 +396,15 @@ enum SelfCheck {
             // What the form holds is what the command carries: the merge's
             // streamed stores and the verify policy included.
             let launch = reloaded.launchArguments(launcherPath: "/tmp/launcher.py")
+            // Options the server and the launcher no longer take: a command that
+            // carried one would be refused before it started, so none may appear
+            // on any launch this app builds.
+            let unsupported = [
+                "--speculation", "--require-draft",
+                "--cache-eviction", "--cache-eviction-protect",
+                "--cache-idle-evict", "--cache-idle-spill",
+                "--prefill-slice-ms", "--residency-keepalive",
+            ]
             func carries(_ arguments: [String], _ flag: String, _ value: String) -> Bool {
                 guard let index = arguments.firstIndex(of: flag) else { return false }
                 return arguments.indices.contains(index + 1) && arguments[index + 1] == value
@@ -432,18 +413,16 @@ enum SelfCheck {
                 carries(launch, flag, value)
             }
             passed = passed
+                // The launcher requires --model in the owner/repo form even
+                // with --model-dir, where it only names the served model.
+                && carries("--model", "selfcheck/model")
                 && carries("--model-dir", "/tmp/selfcheck")
                 && carries("--draft-model", "/tmp/selfcheck-draft")
-                && carries("--speculation", "dflash2")
-                && launch.contains("--require-draft")
                 && carries("--expert-memory", "16G")
                 && carries("--ple-memory", "2G")
                 && carries("--sparse-kv-memory", "1200M")
                 && carries("--verify-rows", "all")
                 && carries("--max-context", "100K")
-                && carries("--idle-release", "45")
-                && carries("--residency-keepalive", "5m")
-                && carries("--prefill-slice-ms", "750")
                 // Text only loads no tower, so this configuration names no
                 // projector even though the form still holds one; turning vision
                 // back on puts the same path back on the command.
@@ -454,21 +433,12 @@ enum SelfCheck {
                 // nothing here asks for a cache that survives the server.
                 && carries("--max-cache-disk", "0")
                 && !launch.contains("--persistent-cache")
-                && !launch.contains("--max-cache-disk-writes")
-                // The eviction of an idle cache with no disk tier to spill to is
-                // the engine's default; only the switch that turns it off is
-                // passed.
-                && carries("--cache-idle-evict", "off")
+                && unsupported.allSatisfy { !launch.contains($0) }
             // Turning the idle unload off keeps the weights resident.
             reloaded.global.unloadIdleWeights = false
             let resident = reloaded.launchArguments(launcherPath: "/tmp/launcher.py")
             passed = passed && carries(resident, "--idle-release", "off")
             reloaded.global.unloadIdleWeights = true
-            // Turning responsive prefill off leaves the engine's chunk size.
-            reloaded.responsivePrefill = false
-            let chunked = reloaded.launchArguments(launcherPath: "/tmp/launcher.py")
-            passed = passed && !chunked.contains("--prefill-slice-ms")
-            reloaded.responsivePrefill = true
             reloaded.languageOnly = false
             let vision = reloaded.launchArguments(launcherPath: "/tmp/launcher.py")
             passed = passed
@@ -528,20 +498,6 @@ enum SelfCheck {
                 && cached.contains("--persistent-cache")
                 && carries(cached, "--max-cache-disk", edited.maxCacheDisk)
                 && carries(cached, "--max-cache-disk-writes", edited.maxCacheDiskWrites)
-            // A custom eviction preset passes the policy and its protected tier;
-            // the default level passes neither, leaving the engine's own order.
-            reloaded.global.cacheEvictionPreset = "custom"
-            reloaded.global.cacheEvictionPolicy = "largest"
-            reloaded.global.cacheEvictionProtect = 4
-            let evicted = reloaded.launchArguments(launcherPath: "/tmp/launcher.py")
-            passed = passed
-                && carries(evicted, "--cache-eviction", "largest")
-                && carries(evicted, "--cache-eviction-protect", "4")
-            reloaded.global.cacheEvictionPreset = "light"
-            let defaultEviction = reloaded.launchArguments(launcherPath: "/tmp/launcher.py")
-            passed = passed
-                && !defaultEviction.contains("--cache-eviction")
-                && !defaultEviction.contains("--cache-eviction-protect")
             // The app-wide share and a configuration's model share stay separate:
             // applying a configuration must keep the Settings page's endpoint
             // rather than bringing the copy the configuration was saved with back.
@@ -579,10 +535,7 @@ enum SelfCheck {
                 && !defaultLaunch.contains("--persistent-cache")
                 && carries(defaultLaunch, "--max-memory", ServerSettings.First.maxMemory)
                 && carries(defaultLaunch, "--max-context", ServerSettings.First.maxContext)
-                // The default preset is level 2: the plain policy with the reuse
-                // protection threshold on the command.
-                && ServerSettings.default.cacheEvictionPreset == "balanced"
-                && carries(defaultLaunch, "--cache-eviction-protect", "2")
+                && unsupported.allSatisfy { !defaultLaunch.contains($0) }
         }
 
         discard()

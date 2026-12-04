@@ -401,7 +401,6 @@ private struct ConfigRow: View {
             }
         }
         parts.append(config.settings.kvFormat.uppercased())
-        parts.append(L10n.string("speculation.\(config.settings.speculation)"))
         parts.append(L10n.format("config.review.context", config.settings.maxContext))
         if !config.settings.maxMemory.isEmpty { parts.append(config.settings.maxMemory) }
         return parts

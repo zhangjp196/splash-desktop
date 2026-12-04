@@ -108,8 +108,7 @@ struct SettingsEditor: View {
                 || s.modelDirectory != b.modelDirectory || s.localKind != b.localKind
                 || s.mmproj != b.mmproj || s.languageOnly != b.languageOnly
         case .draft:
-            return s.speculation != b.speculation || s.requireDraft != b.requireDraft
-                || s.draftDirectory != b.draftDirectory || s.draftMode != b.draftMode
+            return s.draftDirectory != b.draftDirectory || s.draftMode != b.draftMode
                 || s.draftID != b.draftID || s.verifyRows != b.verifyRows
         case .memory:
             return s.maxMemory != b.maxMemory || s.maxContext != b.maxContext
@@ -123,9 +122,6 @@ struct SettingsEditor: View {
                 || s.maxConcurrentRequests != b.maxConcurrentRequests
                 || s.samplingDefaults != b.samplingDefaults
                 || s.maxConcurrency != b.maxConcurrency
-                || s.decodeShare != b.decodeShare
-                || s.responsivePrefill != b.responsivePrefill
-                || s.prefillSliceMilliseconds != b.prefillSliceMilliseconds
                 || s.reasoningEffort != b.reasoningEffort
                 || s.thinkingTokenBudget != b.thinkingTokenBudget
                 || s.thinkingEndText != b.thinkingEndText
@@ -260,19 +256,6 @@ struct SettingsEditor: View {
             tint: SplashPalette.violet
         ) {
             SettingRow(
-                title: L10n.string("field.speculation"),
-                help: L10n.string("help.speculation"),
-                controlWidth: 300
-            ) {
-                Picker("", selection: $settings.speculation) {
-                    Text(verbatim: L10n.string("speculation.auto")).tag("auto")
-                    Text(verbatim: L10n.string("speculation.dflash2")).tag("dflash2")
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-            rowDivider
-            SettingRow(
                 title: L10n.string("field.draft"),
                 help: L10n.string("help.draft_folder"),
                 controlWidth: 300
@@ -281,17 +264,6 @@ struct SettingsEditor: View {
                     path: $settings.draftDirectory,
                     prompt: L10n.string("field.draft.prompt")
                 )
-            }
-            rowDivider
-            SettingRow(
-                title: L10n.string("field.require_draft"),
-                help: L10n.string("help.require_draft"),
-                controlWidth: 300
-            ) {
-                Toggle("", isOn: $settings.requireDraft)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(SplashPalette.violet)
             }
             rowDivider
             SettingRow(
@@ -431,31 +403,6 @@ struct SettingsEditor: View {
                     EditorField(text: $settings.decodeShare, prompt: "0.5", monospaced: true)
                 }
             }
-            rowDivider
-            SettingColumns {
-                FieldColumn(
-                    title: L10n.string("field.responsive_prefill"),
-                    help: L10n.string("help.responsive_prefill")
-                ) {
-                    Toggle("", isOn: $settings.responsivePrefill)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .tint(SplashPalette.amber)
-                }
-                FieldColumn(
-                    title: L10n.string("field.prefill_slice"),
-                    help: L10n.string("help.prefill_slice")
-                ) {
-                    EditorField(
-                        text: $settings.prefillSliceMilliseconds,
-                        prompt: "1000",
-                        monospaced: true,
-                        suffix: L10n.string("unit.milliseconds")
-                    )
-                    .disabled(!settings.responsivePrefill)
-                    .opacity(settings.responsivePrefill ? 1 : 0.45)
-                }
-            }
         }
     }
 
@@ -518,11 +465,6 @@ struct SettingsEditor: View {
                 ReviewStat(
                     title: L10n.string("field.kv"),
                     value: settings.kvFormat.uppercased()
-                )
-                reviewDivider
-                ReviewStat(
-                    title: L10n.string("field.speculation"),
-                    value: L10n.string("speculation.\(settings.speculation)")
                 )
             }
             .padding(.top, 7)

@@ -27,24 +27,11 @@ struct GlobalSettings: Codable, Equatable {
     /// Whether idle weights are released after `residencySeconds`.
     var unloadIdleWeights = ServerSettings.First.unloadIdleWeights
     var residencySeconds = ServerSettings.First.residencySeconds
-    /// How long the buffers stay wired without work, apart from the weights'
-    /// release: a duration, empty to follow the idle release, or `off`.
-    var residencyKeepAlive = ServerSettings.First.residencyKeepAlive
-    /// When the engine writes cached prefixes to disk and releases their
-    /// memory (`--cache-idle-spill`): a duration, empty for 5 minutes, `off`
-    /// to keep them.
-    var cacheIdleSpill = ""
-    /// Whether an idle pass with no writable disk tier evicts the cached
-    /// prefixes.
-    var cacheIdleEvict = ServerSettings.First.cacheIdleEvict
     var cacheDir = ""
     /// Whether the engine may use the SSD for cached KV pages and states.
     var diskCache = ServerSettings.First.diskCache
     var maxCacheDisk = ServerSettings.First.maxCacheDisk
     var maxCacheDiskWrites = ServerSettings.First.maxCacheDiskWrites
-    var cacheEvictionPreset = ServerSettings.First.cacheEvictionPreset
-    var cacheEvictionPolicy = ServerSettings.First.cacheEvictionPolicy
-    var cacheEvictionProtect = ServerSettings.First.cacheEvictionProtect
 
     /// The API's access and request policy.
     var apiKey = ""
@@ -70,16 +57,10 @@ struct GlobalSettings: Codable, Equatable {
         allowedOrigins = settings.allowedOrigins
         unloadIdleWeights = settings.unloadIdleWeights
         residencySeconds = settings.residencySeconds
-        residencyKeepAlive = settings.residencyKeepAlive
-        cacheIdleSpill = settings.cacheIdleSpill
-        cacheIdleEvict = settings.cacheIdleEvict
         cacheDir = settings.cacheDir
         diskCache = settings.diskCache
         maxCacheDisk = settings.maxCacheDisk
         maxCacheDiskWrites = settings.maxCacheDiskWrites
-        cacheEvictionPreset = settings.cacheEvictionPreset
-        cacheEvictionPolicy = settings.cacheEvictionPolicy
-        cacheEvictionProtect = settings.cacheEvictionProtect
         apiKey = settings.apiKey
         servedNames = settings.servedNames
         announceServedName = settings.announceServedName
@@ -98,16 +79,10 @@ struct GlobalSettings: Codable, Equatable {
         settings.allowedOrigins = allowedOrigins
         settings.unloadIdleWeights = unloadIdleWeights
         settings.residencySeconds = residencySeconds
-        settings.residencyKeepAlive = residencyKeepAlive
-        settings.cacheIdleSpill = cacheIdleSpill
-        settings.cacheIdleEvict = cacheIdleEvict
         settings.cacheDir = cacheDir
         settings.diskCache = diskCache
         settings.maxCacheDisk = maxCacheDisk
         settings.maxCacheDiskWrites = maxCacheDiskWrites
-        settings.cacheEvictionPreset = cacheEvictionPreset
-        settings.cacheEvictionPolicy = cacheEvictionPolicy
-        settings.cacheEvictionProtect = cacheEvictionProtect
         settings.apiKey = apiKey
         settings.servedNames = servedNames
         settings.announceServedName = announceServedName

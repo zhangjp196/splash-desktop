@@ -150,8 +150,6 @@ final class AppModel: ObservableObject {
     @Published var draftDirectory = ""
     @Published var draftMode = ServerSettings.First.draftMode
     @Published var draftID = ""
-    @Published var speculation = ServerSettings.First.speculation
-    @Published var requireDraft = ServerSettings.First.requireDraft
     @Published var mmproj = ""
     @Published var languageOnly = false
     @Published var maxMemory = ServerSettings.First.maxMemory
@@ -171,8 +169,6 @@ final class AppModel: ObservableObject {
     @Published var samplingDefaults = ServerSettings.First.samplingDefaults
     @Published var maxConcurrency = ServerSettings.First.maxConcurrency
     @Published var decodeShare = ""
-    @Published var responsivePrefill = ServerSettings.First.responsivePrefill
-    @Published var prefillSliceMilliseconds = ServerSettings.First.prefillSliceMilliseconds
     @Published var reasoningEffort = ""
     @Published var thinkingTokenBudget = ""
     @Published var thinkingEndText = ""
@@ -349,8 +345,6 @@ final class AppModel: ObservableObject {
         settings.draftDirectory = draftDirectory
         settings.draftMode = draftMode
         settings.draftID = draftID
-        settings.speculation = speculation
-        settings.requireDraft = requireDraft
         settings.mmproj = mmproj
         settings.languageOnly = languageOnly
         settings.maxMemory = maxMemory
@@ -367,8 +361,6 @@ final class AppModel: ObservableObject {
         settings.samplingDefaults = samplingDefaults
         settings.maxConcurrency = maxConcurrency
         settings.decodeShare = decodeShare
-        settings.responsivePrefill = responsivePrefill
-        settings.prefillSliceMilliseconds = prefillSliceMilliseconds
         settings.reasoningEffort = reasoningEffort
         settings.thinkingTokenBudget = thinkingTokenBudget
         settings.thinkingEndText = thinkingEndText
@@ -439,8 +431,6 @@ final class AppModel: ObservableObject {
         draftDirectory = settings.draftDirectory
         draftMode = settings.draftMode
         draftID = settings.draftID
-        speculation = settings.speculation
-        requireDraft = settings.requireDraft
         mmproj = settings.mmproj
         languageOnly = settings.languageOnly
         maxMemory = settings.maxMemory
@@ -457,8 +447,6 @@ final class AppModel: ObservableObject {
         samplingDefaults = settings.samplingDefaults
         maxConcurrency = settings.maxConcurrency
         decodeShare = settings.decodeShare
-        responsivePrefill = settings.responsivePrefill
-        prefillSliceMilliseconds = settings.prefillSliceMilliseconds
         reasoningEffort = settings.reasoningEffort
         thinkingTokenBudget = settings.thinkingTokenBudget
         thinkingEndText = settings.thinkingEndText
@@ -707,7 +695,12 @@ final class AppModel: ObservableObject {
         case .upstream:
             arguments += ["--model", modelID.trimmingCharacters(in: .whitespaces)]
         case .local:
-            arguments += ["--model-dir", modelDirectory]
+            // The launcher requires --model even beside --model-dir, where it
+            // names the model the API reports rather than one it downloads.
+            arguments += [
+                "--model", ServerSettings.localModelID(named: modelID, directory: modelDirectory),
+                "--model-dir", modelDirectory,
+            ]
             // Text only loads no tower: the Python launcher rejects a
             // projector with language-only mode. Only GGUF has a projector.
             // refuses the two together, and the form keeps the path for the
@@ -717,14 +710,6 @@ final class AppModel: ObservableObject {
             if localKind == "gguf" && !projector.isEmpty && !languageOnly && profile.vision {
                 arguments += ["--mmproj", projector]
             }
-        }
-        // Whether decode may propose tokens, and whether a missing draft is
-        // fatal. `auto` and `dflash2` use the draft the configuration names.
-        if speculation != "auto" {
-            arguments += ["--speculation", speculation]
-        }
-        if requireDraft {
-            arguments.append("--require-draft")
         }
         // The DFlash2 draft is a local folder, like any other model the panel
         // serves. A repository ID an older configuration saved still names
@@ -792,16 +777,10 @@ final class AppModel: ObservableObject {
         // across an app restart through the persistent cache, so the next
         // launch does not prefill the system prompt and history again. The
         // switch turns the disk tier off outright (`--max-cache-disk 0`),
-        // keeping cached prefixes in memory only; the engine's idle spill is
-        // its own timer and needs no argument. A quota of `0` still means off.
+        // keeping cached prefixes in memory only. A quota of `0` still means
+        // off.
         let cacheQuota = global.maxCacheDisk.trimmingCharacters(in: .whitespaces)
         let cacheOn = global.diskCache && cacheQuota != "0"
-        let idleSpill = global.cacheIdleSpill.trimmingCharacters(in: .whitespaces)
-        if !idleSpill.isEmpty { arguments += ["--cache-idle-spill", idleSpill] }
-        // A disk tier that is off leaves the pass nothing to spill to; the
-        // switch says whether it evicts the idle prefixes instead. On, the
-        // engine's own default, passes nothing.
-        if !global.cacheIdleEvict { arguments += ["--cache-idle-evict", "off"] }
         if cacheOn {
             arguments.append("--persistent-cache")
             if !cacheQuota.isEmpty { arguments += ["--max-cache-disk", cacheQuota] }
@@ -814,18 +793,6 @@ final class AppModel: ObservableObject {
         } else {
             arguments += ["--max-cache-disk", "0"]
         }
-        // How the prefix cache picks what a reclaim gives up. The default
-        // preset passes nothing, leaving the engine's own LRU; the custom one
-        // passes its policy and protected tier.
-        let eviction = ServerSettings.cacheEviction(
-            preset: global.cacheEvictionPreset, policy: global.cacheEvictionPolicy,
-            protect: global.cacheEvictionProtect)
-        if eviction.policy != "lru" {
-            arguments += ["--cache-eviction", eviction.policy]
-        }
-        if eviction.protect != 0 {
-            arguments += ["--cache-eviction-protect", String(eviction.protect)]
-        }
         // The idle unload switch: off keeps the weights resident, on releases
         // them after the duration below. An empty or unparsable duration uses
         // the first-launch ten minutes rather than leaving the engine's timer
@@ -837,11 +804,6 @@ final class AppModel: ObservableObject {
         } else {
             arguments += ["--idle-release", "off"]
         }
-        // The buffers' own keep-alive, apart from the weights' release:
-        // empty follows --idle-release, the engine's behavior without the
-        // option.
-        let keepAlive = global.residencyKeepAlive.trimmingCharacters(in: .whitespaces)
-        if !keepAlive.isEmpty { arguments += ["--residency-keepalive", keepAlive] }
         if !global.maxRequestSize.isEmpty {
             arguments += ["--max-request-size", global.maxRequestSize]
         }
@@ -853,14 +815,6 @@ final class AppModel: ObservableObject {
         }
         let share = decodeShare.trimmingCharacters(in: .whitespaces)
         if !share.isEmpty { arguments += ["--decode-share", share] }
-        // A long prompt otherwise runs one prefill command for seconds. The
-        // slice leaves gaps for other GPU work; the server and CLI keep the
-        // engine's chunk size unless this switch asks for it.
-        if responsivePrefill {
-            let stored = Int(prefillSliceMilliseconds)
-            let milliseconds = stored.map { (1...10_000).contains($0) ? $0 : 1_000 } ?? 1_000
-            arguments += ["--prefill-slice-ms", String(milliseconds)]
-        }
         if global.allowIdleSleep { arguments.append("--allow-idle-sleep") }
         if !reasoningEffort.isEmpty && profile.thinking {
             arguments += ["--default-reasoning-effort", reasoningEffort]

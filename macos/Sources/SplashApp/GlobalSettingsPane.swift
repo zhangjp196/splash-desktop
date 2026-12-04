@@ -394,34 +394,19 @@ struct GlobalSettingsPane: View {
                     .tint(SplashPalette.violet)
             }
             rowDivider
-            SettingColumns {
-                FieldColumn(title: L10n.string("field.residency"), help: L10n.string("help.residency")) {
-                    EditorField(
-                        text: $model.global.residencySeconds,
-                        prompt: "600",
-                        monospaced: true,
-                        suffix: L10n.string("unit.seconds")
-                    )
-                    .disabled(!model.global.unloadIdleWeights)
-                    .opacity(model.global.unloadIdleWeights ? 1 : 0.45)
-                }
-                FieldColumn(title: L10n.string("field.cache_idle_spill"), help: L10n.string("help.cache_idle_spill")) {
-                    EditorField(text: $model.global.cacheIdleSpill, prompt: "5m", monospaced: true)
-                }
-                FieldColumn(title: L10n.string("field.residency_keepalive"), help: L10n.string("help.residency_keepalive")) {
-                    EditorField(text: $model.global.residencyKeepAlive, prompt: L10n.string("residency.prompt"), monospaced: true)
-                }
-            }
-            rowDivider
             SettingRow(
-                title: L10n.string("field.cache_idle_evict"),
-                help: L10n.string("help.cache_idle_evict"),
+                title: L10n.string("field.residency"),
+                help: L10n.string("help.residency"),
                 controlWidth: 300
             ) {
-                Toggle("", isOn: $model.global.cacheIdleEvict)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(SplashPalette.violet)
+                EditorField(
+                    text: $model.global.residencySeconds,
+                    prompt: "600",
+                    monospaced: true,
+                    suffix: L10n.string("unit.seconds")
+                )
+                .disabled(!model.global.unloadIdleWeights)
+                .opacity(model.global.unloadIdleWeights ? 1 : 0.45)
             }
         }
     }
@@ -444,47 +429,6 @@ struct GlobalSettingsPane: View {
                 }
                 FieldColumn(title: L10n.string("field.cache_writes"), help: L10n.string("help.cache_writes")) {
                     SizeField(text: $model.global.maxCacheDiskWrites, prompt: "32G")
-                }
-            }
-            rowDivider
-            SettingRow(
-                title: L10n.string("field.cache_eviction"),
-                help: L10n.string("help.cache_eviction")
-            ) {
-                Picker("", selection: $model.global.cacheEvictionPreset) {
-                    Text(verbatim: L10n.string("eviction.light")).tag("light")
-                    Text(verbatim: L10n.string("eviction.balanced")).tag("balanced")
-                    Text(verbatim: L10n.string("eviction.strong")).tag("strong")
-                    Text(verbatim: L10n.string("eviction.custom")).tag("custom")
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-            }
-            if model.global.cacheEvictionPreset == "custom" {
-                rowDivider
-                SettingColumns {
-                    FieldColumn(title: L10n.string("field.cache_policy")) {
-                        Picker("", selection: $model.global.cacheEvictionPolicy) {
-                            Text(verbatim: L10n.string("eviction.policy.lru")).tag("lru")
-                            Text(verbatim: L10n.string("eviction.policy.fifo")).tag("fifo")
-                            Text(verbatim: L10n.string("eviction.policy.lfu")).tag("lfu")
-                            Text(verbatim: L10n.string("eviction.policy.largest")).tag("largest")
-                        }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
-                    }
-                    FieldColumn(title: L10n.string("field.cache_protect")) {
-                        Picker("", selection: $model.global.cacheEvictionProtect) {
-                            ForEach(0...8, id: \.self) { count in
-                                Text(verbatim: count == 0
-                                    ? L10n.string("eviction.protect.off")
-                                    : String(count))
-                                    .tag(count)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
-                    }
                 }
             }
             if model.global.diskCache {

@@ -12,42 +12,19 @@ struct ServerSettings: Codable, Equatable {
         static let modelID = "mlx-community/Qwen3.8-27B-4bit"
         static let localKind = "gguf"
         static let draftMode = "none"
-        // Speculation is auto by default: a compatible DFlash2 draft when one
-        // resolves, and the target alone when it does not.
-        static let speculation = "auto"
-        static let requireDraft = false
         static let port = 8000
         static let kvFormat = "int8"
         // The recurrent state: fp32 is the server's default; bf16 halves it.
         static let stateFormat = "fp32"
-        // The idle spill is the engine's own timer now and no longer follows
-        // the residency below; the residency releases the weights alone.
         // Ten minutes keeps a chat responsive between pauses; the switch
         // beside it can keep the weights resident instead.
         static let residencySeconds = "600"
         static let unloadIdleWeights = true
-        // Empty follows --idle-release; a duration such as 5m, or off, sets
-        // how long the buffers stay wired on their own, apart from the
-        // weights' release.
-        static let residencyKeepAlive = ""
-        // Slice an unopposed prefill command at about a second: the GPU gets
-        // gaps between commands, at a measured prefill cost of about 4%, and
-        // 13% at half a second. That buys responsiveness rather than
-        // throughput, so it is off by default, as the CLI and server keep it,
-        // and the panel's switch turns it on. The slice time stands ready for
-        // that switch.
-        static let responsivePrefill = false
-        static let prefillSliceMilliseconds = "1000"
         // The SSD cache: off by default; the user turns it on in the panel.
         // When on, within a 16 GiB quota and a 32 GiB a day write budget.
         static let diskCache = false
         static let maxCacheDisk = "16G"
         static let maxCacheDiskWrites = "32G"
-        // Whether an idle pass with no writable disk tier evicts the cached
-        // prefixes. On is the behavior serving without a disk cache has always
-        // had; off keeps them, so the next request's prompt is not computed
-        // again, and the memory they hold is the price.
-        static let cacheIdleEvict = true
         // The engine's memory and context defaults, shown in the panel.
         static let maxMemory = "28G"
         static let maxContext = "204800"
@@ -58,13 +35,6 @@ struct ServerSettings: Codable, Equatable {
         static let maxConcurrentRequests = 4
         static let recalibrateANE = false
         static let samplingDefaults = ""
-        // The cache eviction presets: level 2 is the default, and protects
-        // objects that prove reused; level 1 keeps the engine's plain LRU as
-        // it was, and level 3 orders the protected tier by use count. The
-        // policy and threshold are what a custom preset edits.
-        static let cacheEvictionPreset = "balanced"
-        static let cacheEvictionPolicy = "lru"
-        static let cacheEvictionProtect = 2
     }
 
     /// The reasoning levels the server accepts; the empty string is the model
@@ -88,14 +58,57 @@ struct ServerSettings: Codable, Equatable {
         settings.draftMode = "none"
     }
 
-    /// How decode proposes tokens: automatic (a compatible DFlash2 draft,
-    /// else none), none (autoregressive), or DFlash2 explicitly.
-    static let speculationModes = ["auto", "dflash2"]
     static let stateFormats = ["fp32", "bf16"]
     static let verifyRowsOptions = ["auto", "all"]
-    /// The eviction presets by level, and the policies a custom one picks.
-    static let cacheEvictionPresets = ["light", "balanced", "strong", "custom"]
-    static let cacheEvictionPolicies = ["lru", "fifo", "lfu", "largest"]
+
+    /// Whether `value` is a repository ID the launcher takes for `--model`:
+    /// `owner/repo`, each part alphanumeric or `_` at its ends and free of
+    /// `--`, `..` and a `.git` end, as `server/serve_options.py` checks it.
+    static func isRepositoryID(_ value: String) -> Bool {
+        guard !value.contains("--"), !value.contains(".."),
+              !value.hasSuffix(".git") else { return false }
+        let parts = value.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return false }
+        return isRepositoryPart(String(parts[0])) && isRepositoryPart(String(parts[1]))
+    }
+
+    private static func isRepositoryPart(_ part: String) -> Bool {
+        guard !part.isEmpty, part.count <= 96,
+              let first = part.first, let last = part.last else { return false }
+        func edge(_ character: Character) -> Bool {
+            character.isASCII && (character.isLetter || character.isNumber || character == "_")
+        }
+        func middle(_ character: Character) -> Bool {
+            character.isASCII
+                && (character.isLetter || character.isNumber
+                    || character == "_" || character == "." || character == "-")
+        }
+        return edge(first) && edge(last) && part.allSatisfy(middle)
+    }
+
+    /// The ID a local target reports through the API. The launcher requires
+    /// `--model` in the `owner/repo` form even beside `--model-dir`, where it
+    /// only names the served model. A configuration that names a repository ID
+    /// keeps it; one that names none reports `local/<folder>`, and a folder
+    /// name nothing can be spelled from reports `local/model`.
+    static func localModelID(named id: String, directory: String) -> String {
+        let named = id.trimmingCharacters(in: .whitespaces)
+        if isRepositoryID(named) { return named }
+        var name = ""
+        for character in (directory as NSString).lastPathComponent {
+            let kept = character.isASCII
+                && (character.isLetter || character.isNumber
+                    || character == "." || character == "-" || character == "_")
+            name.append(kept ? character : "-")
+        }
+        while name.contains("--") {
+            name = name.replacingOccurrences(of: "--", with: "-")
+        }
+        name = String(name.prefix(96))
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
+        let candidate = name.isEmpty ? "local/model" : "local/" + name
+        return isRepositoryID(candidate) ? candidate : "local/model"
+    }
 
     /// Local models are the panel's own: an online model is fetched by the
     /// downloader first, and then chosen as a local target. The upstream case
@@ -113,10 +126,6 @@ struct ServerSettings: Codable, Equatable {
     /// ID it names when the mode is `hub`.
     var draftMode = First.draftMode
     var draftID = ""
-    /// How decode proposes tokens (`speculationModes`), and whether a start
-    /// refuses to run without the requested draft (`--require-draft`).
-    var speculation = First.speculation
-    var requireDraft = First.requireDraft
     /// A local GGUF target's vision projector (`--mmproj`): a GGUF file
     /// wherever it lies, or empty for the one beside the target.
     var mmproj = ""
@@ -161,23 +170,6 @@ struct ServerSettings: Codable, Equatable {
     /// Seconds without a request before the engine releases the weights
     /// (`--idle-release`), when `unloadIdleWeights` is on.
     var residencySeconds = First.residencySeconds
-    /// How long the buffers stay wired without work (`--residency-keepalive`),
-    /// apart from the weights' release: a duration, empty to follow
-    /// `--idle-release`, or `off` to keep them wired while the engine runs.
-    var residencyKeepAlive = First.residencyKeepAlive
-    /// Whether long prefill commands are sliced (`--prefill-slice-ms`) so the
-    /// GPU is free between them for other work and the system.
-    var responsivePrefill = First.responsivePrefill
-    /// The slice's target wall time in milliseconds, 1 to 10,000. A smaller
-    /// value leaves the GPU more often, at a higher prefill cost.
-    var prefillSliceMilliseconds = First.prefillSliceMilliseconds
-    /// When the engine writes the cached prefixes to disk and releases their
-    /// memory (`--cache-idle-spill`): a duration, empty for the server's 30
-    /// seconds, `off` to keep them. Its own timer, apart from residency.
-    var cacheIdleSpill = ""
-    /// Whether a pass that finds no writable disk tier evicts the cached
-    /// prefixes (`--cache-idle-evict off` keeps them in memory).
-    var cacheIdleEvict = First.cacheIdleEvict
     /// Where the persistent SSD cache keeps its files (`--cache-dir`);
     /// empty is the server's own location.
     var cacheDir = ""
@@ -192,15 +184,6 @@ struct ServerSettings: Codable, Equatable {
     /// The most the SSD cache writes a day: the default paces the drive, and
     /// empty is no limit.
     var maxCacheDiskWrites = First.maxCacheDiskWrites
-    /// The cache eviction preset: `light` (level 1, the LRU as it was),
-    /// `balanced` (level 2, the default), `strong` (level 3), or `custom`,
-    /// which uses the policy and threshold below.
-    var cacheEvictionPreset = First.cacheEvictionPreset
-    /// The policy a custom preset runs: `lru`, `fifo`, `lfu` or `largest`.
-    var cacheEvictionPolicy = First.cacheEvictionPolicy
-    /// The touches that put an object in the protected tier (0 to 8, 0
-    /// disables it).
-    var cacheEvictionProtect = First.cacheEvictionProtect
     var maxRequestSize = ""
     /// How long a queued or in-flight request may run (`--request-timeout`):
     /// a duration such as `30m`, empty for no limit.
@@ -236,40 +219,21 @@ struct ServerSettings: Codable, Equatable {
     /// What the panel shows before anything is edited or stored.
     static let `default` = ServerSettings()
 
-    /// The policy and protected tier a start passes to the engine: the
-    /// preset's own, or a custom preset's.
-    var resolvedCacheEviction: (policy: String, protect: Int) {
-        Self.cacheEviction(preset: cacheEvictionPreset, policy: cacheEvictionPolicy,
-                           protect: cacheEvictionProtect)
-    }
-
-    static func cacheEviction(preset: String, policy: String,
-                              protect: Int) -> (policy: String, protect: Int) {
-        switch preset {
-        case "balanced": return ("lru", 2)
-        case "strong": return ("lfu", 2)
-        case "custom": return (policy, protect)
-        default: return ("lru", 0)
-        }
-    }
-
     // The stored JSON is decoded field by field: a value a later build added,
     // or one a hand edit corrupted, keeps its first-launch default instead of
     // failing the whole decode and dropping the user's configurations.
     private enum CodingKeys: String, CodingKey {
         case modelMode, modelID, modelDirectory, localKind
-        case draftMode, draftDirectory, draftID, speculation, requireDraft, mmproj, port
+        case draftMode, draftDirectory, draftID, mmproj, port
         case lanAccess, allowedHosts, allowedOrigins
         case languageOnly, kvFormat, stateFormat, neuralEngine, maxMemory, maxContext
-        case unloadIdleWeights, residencySeconds, residencyKeepAlive, responsivePrefill
-        case prefillSliceMilliseconds
-        case cacheIdleSpill, cacheIdleEvict, cacheDir
+        case unloadIdleWeights, residencySeconds
+        case cacheDir
         case maxRequestSize, requestTimeout, maxImagePixels, decodeShare
         case allowIdleSleep, thinkingTokenBudget, thinkingEndText, announceServedName
         case apiKey, servedNames
         case reasoningEffort, maxConcurrency, maxConcurrentRequests, recalibrateANE, samplingDefaults
         case diskCache, maxCacheDisk, maxCacheDiskWrites
-        case cacheEvictionPreset, cacheEvictionPolicy, cacheEvictionProtect
         case expertMemory, pleMemory, sparseKvMemory, verifyRows
         case settingsVersion
     }
@@ -318,11 +282,6 @@ struct ServerSettings: Codable, Equatable {
         draftDirectory = value(String.self, .draftDirectory) ?? draftDirectory
         draftMode = value(String.self, .draftMode) ?? draftMode
         draftID = value(String.self, .draftID) ?? draftID
-        if let mode = value(String.self, .speculation),
-           Self.speculationModes.contains(mode) {
-            speculation = mode
-        }
-        requireDraft = value(Bool.self, .requireDraft) ?? requireDraft
         mmproj = value(String.self, .mmproj) ?? mmproj
         port = value(Int.self, .port) ?? port
         lanAccess = value(Bool.self, .lanAccess) ?? lanAccess
@@ -343,12 +302,6 @@ struct ServerSettings: Codable, Equatable {
         verifyRows = value(String.self, .verifyRows) ?? verifyRows
         unloadIdleWeights = value(Bool.self, .unloadIdleWeights) ?? unloadIdleWeights
         residencySeconds = value(String.self, .residencySeconds) ?? residencySeconds
-        residencyKeepAlive = value(String.self, .residencyKeepAlive) ?? residencyKeepAlive
-        responsivePrefill = value(Bool.self, .responsivePrefill) ?? responsivePrefill
-        prefillSliceMilliseconds =
-            value(String.self, .prefillSliceMilliseconds) ?? prefillSliceMilliseconds
-        cacheIdleSpill = value(String.self, .cacheIdleSpill) ?? cacheIdleSpill
-        cacheIdleEvict = value(Bool.self, .cacheIdleEvict) ?? cacheIdleEvict
         cacheDir = value(String.self, .cacheDir) ?? cacheDir
         // A configuration stored before the switch existed follows its quota:
         // a quota of `0` already meant "no disk cache", and one that named a
@@ -361,18 +314,6 @@ struct ServerSettings: Codable, Equatable {
             ?? (storedQuota.map { $0.trimmingCharacters(in: .whitespaces) != "0" }
                 ?? First.diskCache)
         maxCacheDiskWrites = value(String.self, .maxCacheDiskWrites) ?? maxCacheDiskWrites
-        if let preset = value(String.self, .cacheEvictionPreset),
-           Self.cacheEvictionPresets.contains(preset) {
-            cacheEvictionPreset = preset
-        }
-        if let policy = value(String.self, .cacheEvictionPolicy),
-           Self.cacheEvictionPolicies.contains(policy) {
-            cacheEvictionPolicy = policy
-        }
-        if let protect = value(Int.self, .cacheEvictionProtect),
-           (0...8).contains(protect) {
-            cacheEvictionProtect = protect
-        }
         maxRequestSize = value(String.self, .maxRequestSize) ?? maxRequestSize
         requestTimeout = value(String.self, .requestTimeout) ?? requestTimeout
         maxImagePixels = value(String.self, .maxImagePixels) ?? maxImagePixels
@@ -413,8 +354,6 @@ struct ServerSettings: Codable, Equatable {
             ("draftDirectory", draftDirectory),
             ("draftMode", draftMode),
             ("draftID", draftID),
-            ("speculation", speculation),
-            ("requireDraft", requireDraft ? "1" : "0"),
             ("mmproj", mmproj),
             ("port", String(port)),
             ("lanAccess", lanAccess ? "1" : "0"),
@@ -435,18 +374,10 @@ struct ServerSettings: Codable, Equatable {
             ("verifyRows", verifyRows),
             ("unloadIdleWeights", unloadIdleWeights ? "1" : "0"),
             ("residencySeconds", residencySeconds),
-            ("residencyKeepAlive", residencyKeepAlive),
-            ("responsivePrefill", responsivePrefill ? "1" : "0"),
-            ("prefillSliceMilliseconds", prefillSliceMilliseconds),
-            ("cacheIdleSpill", cacheIdleSpill),
-            ("cacheIdleEvict", cacheIdleEvict ? "1" : "0"),
             ("cacheDir", cacheDir),
             ("diskCache", diskCache ? "1" : "0"),
             ("maxCacheDisk", maxCacheDisk),
             ("maxCacheDiskWrites", maxCacheDiskWrites),
-            ("cacheEvictionPreset", cacheEvictionPreset),
-            ("cacheEvictionPolicy", cacheEvictionPolicy),
-            ("cacheEvictionProtect", String(cacheEvictionProtect)),
             ("maxRequestSize", maxRequestSize),
             ("requestTimeout", requestTimeout),
             ("maxImagePixels", maxImagePixels),
@@ -478,10 +409,6 @@ struct ServerSettings: Codable, Equatable {
         if let value = rows["draftDirectory"] { draftDirectory = value }
         if let value = rows["draftMode"], Self.draftModes.contains(value) { draftMode = value }
         if let value = rows["draftID"] { draftID = value }
-        if let value = rows["speculation"], Self.speculationModes.contains(value) {
-            speculation = value
-        }
-        if let value = rows["requireDraft"] { requireDraft = value == "1" }
         if let value = rows["mmproj"] { mmproj = value }
         if let value = Self.number(rows["port"], in: 0...65_535) { port = value }
         if let value = rows["lanAccess"] { lanAccess = value == "1" }
@@ -507,26 +434,11 @@ struct ServerSettings: Codable, Equatable {
             verifyRows = value
         }
         if let value = rows["unloadIdleWeights"] { unloadIdleWeights = value == "1" }
-        if let value = rows["residencyKeepAlive"] { residencyKeepAlive = value }
         if let value = rows["residencySeconds"],
            Self.number(value, in: 1...86_400) != nil {
             residencySeconds = value
         }
-        // The slice's switch arrived with row set 4. A row set from before it
-        // carries no row, and the value nobody chose must not turn the slice
-        // on behind the user's back, as the SSD cache's row does not: it reads
-        // as off. A row set this build writes carries its version, so a choice
-        // made from then on is kept.
-        if let value = rows["responsivePrefill"] {
-            responsivePrefill = value == "1"
-        } else if rows["settingsVersion"] != Self.currentVersion {
-            responsivePrefill = false
-        }
-        if let value = Self.number(rows["prefillSliceMilliseconds"], in: 1...10_000) {
-            prefillSliceMilliseconds = String(value)
-        }
         if let value = rows["maxCacheDisk"] { maxCacheDisk = value }
-        if let value = rows["cacheIdleEvict"] { cacheIdleEvict = value == "1" }
         // The switch's own row is a choice only once a build that knew it wrote
         // the rows with a version. A row set from before that carries the old
         // default (on) for every install, which is not a choice anyone made, so
@@ -536,22 +448,8 @@ struct ServerSettings: Codable, Equatable {
            let value = rows["diskCache"] {
             diskCache = value == "1"
         }
-        if let value = rows["cacheIdleSpill"], Self.duration(value) != nil {
-            cacheIdleSpill = value
-        }
         if let value = rows["cacheDir"] { cacheDir = value }
         if let value = rows["maxCacheDiskWrites"] { maxCacheDiskWrites = value }
-        if let value = rows["cacheEvictionPreset"],
-           Self.cacheEvictionPresets.contains(value) {
-            cacheEvictionPreset = value
-        }
-        if let value = rows["cacheEvictionPolicy"],
-           Self.cacheEvictionPolicies.contains(value) {
-            cacheEvictionPolicy = value
-        }
-        if let value = Self.number(rows["cacheEvictionProtect"], in: 0...8) {
-            cacheEvictionProtect = value
-        }
         if let value = rows["maxRequestSize"] { maxRequestSize = value }
         if let value = rows["requestTimeout"], Self.duration(value) != nil {
             requestTimeout = value

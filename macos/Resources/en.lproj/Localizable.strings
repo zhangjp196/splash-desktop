@@ -8,7 +8,7 @@
 "section.memory" = "Memory";
 "section.memory.help" = "The budget the engine plans against and what it streams.";
 "section.cache" = "Idle and cache";
-"section.cache.help" = "Idle release, SSD caching and eviction.";
+"section.cache.help" = "Idle release and SSD caching.";
 "section.request" = "Requests and access";
 "section.request.help" = "Keys, aliases, payload limits and reasoning.";
 "section.schedule" = "Scheduling";
@@ -57,36 +57,17 @@
 "verify.all" = "Every row";
 "field.max_concurrency" = "Max concurrency";
 "help.max_concurrency" = "Requests running or waiting at once. The server admits up to this many.";
-"field.responsive_prefill" = "Responsive prefill";
-"help.responsive_prefill" = "Slice a long prompt's prefill into shorter commands, leaving the GPU between them for other work. Prefill is a few percent slower. Off by default.";
-"field.prefill_slice" = "Prefill slice";
-"help.prefill_slice" = "The longest one prefill command aims for, 1 to 10000 ms. Smaller leaves the GPU more often and makes prefill slower.";
 "field.idle_unload" = "Unload idle weights";
 "help.idle_unload" = "On: release the weights after the idle time below, so the next request reloads them. Off: keep them resident. Default on, ten minutes.";
 "field.residency" = "Idle time before release";
 "help.residency" = "Seconds before idle weights are released. The next request pays to load them again; 600 seconds is ten minutes.";
-"field.residency_keepalive" = "Buffer keep-alive";
-"help.residency_keepalive" = "How long the buffers stay wired without work, apart from the weights' release: a duration such as 5m, or off to keep them wired while the engine runs. Empty follows the idle release above.";
 "field.disk_cache" = "Use the SSD cache";
 "help.disk_cache" = "Keep cached prefixes on disk so they survive a restart.";
 "field.cache_quota" = "Cache quota";
 "help.cache_quota" = "The most disk the cache may use. Empty follows free space up to 64 GB.";
 "field.cache_writes" = "Daily write budget";
 "help.cache_writes" = "The most the cache may write per day. Empty means no limit.";
-"field.cache_eviction" = "Cache eviction";
-"field.cache_policy" = "Eviction policy";
 "help.cache_policy" = "How cached entries are chosen when the cache is full.";
-"field.cache_protect" = "Protect reused entries after (uses)";
-"eviction.protect.off" = "Off";
-"eviction.light" = "Level 1 · Light (LRU)";
-"eviction.balanced" = "Level 2 · Balanced (LRU + reuse protection)";
-"eviction.strong" = "Level 3 · Strong (LFU + reuse protection)";
-"eviction.custom" = "Custom";
-"eviction.policy.lru" = "LRU (least recently used)";
-"eviction.policy.fifo" = "FIFO (first in, first out)";
-"eviction.policy.lfu" = "LFU (least frequently used)";
-"eviction.policy.largest" = "Largest first";
-"help.cache_eviction" = "How pressure gives cached prefixes up. The default keeps the engine's LRU; higher levels protect prefixes that prove reused.";
 "control.saved" = "Saved automatically";
 "control.defaults" = "Restore defaults";
 "field.api_key" = "API key";
@@ -306,7 +287,6 @@
 "size.auto" = "auto";
 "memory.cap" = "Up to %@";
 "unit.seconds" = "s";
-"unit.milliseconds" = "ms";
 
 // The configuration editor: a rail of sections beside card-style rows.
 "config.eyebrow.new" = "New configuration";
@@ -552,10 +532,6 @@
 "state.bf16" = "16-bit";
 "field.decode_share" = "Decode share";
 "help.decode_share" = "Seconds of answering for each second spent reading a new prompt; empty uses 0.5, and 0 alternates one command each.";
-"field.cache_idle_spill" = "Spill cached prefixes";
-"help.cache_idle_spill" = "Seconds without a request before cached prefixes go to the SSD and their memory is released; empty uses 5 minutes, and off keeps them.";
-"field.cache_idle_evict" = "Evict idle prefixes";
-"help.cache_idle_evict" = "Without an SSD cache there is nowhere to spill: on drops the idle prefixes, so memory is not held while nothing is asked of the server, and the next request computes its prompt again; off keeps them. Default on.";
 "field.cache_dir" = "Cache folder";
 "help.cache_dir" = "Where the persistent SSD cache keeps its files; empty uses ~/Library/Caches/Splash/prefix-cache.";
 "cache_dir.prompt" = "~/Library/Caches/Splash/prefix-cache";
@@ -577,7 +553,7 @@
 "section.serving" = "Serving";
 "section.serving.help" = "Precision, admission, prefill pacing and thinking defaults for this model.";
 "section.storage" = "Storage";
-"section.storage.help" = "Idle release, the SSD cache and eviction.";
+"section.storage.help" = "Idle release and the SSD cache.";
 
 // The live board's inner tabs.
 "live.tab.overview" = "Overview";
@@ -600,14 +576,8 @@
 "help.draft_id" = "The DFlash2 draft\u2019s Hugging Face repository, e.g. owner/repo, downloaded into the base folder below.";
 
 // Speculation: how decode proposes tokens.
-"field.speculation" = "Speculation";
-"help.speculation" = "Auto uses the draft the configuration provides, and serves the target alone when there is none; DFlash2 requires the draft.";
 "speculation.target_only" = "Target only";
 "speculation.draft_loaded" = "Draft loaded";
-"speculation.auto" = "Auto";
-"speculation.dflash2" = "DFlash2";
-"field.require_draft" = "Require draft";
-"help.require_draft" = "Refuse to start when the requested draft cannot be used.";
 "live.speculation" = "Speculation";
 
 // The app-wide Settings tab: what every model configuration shares.
@@ -635,7 +605,6 @@
 "section.draft" = "Draft";
 "section.draft.help" = "Speculation and the draft that proposes tokens.";
 "config.group.thinking" = "Thinking defaults";
-"residency.prompt" = "follows idle release";
 
 "settings.reset.help" = "Restore the shared settings to their first-launch values";
 "settings.reset.title" = "Restore the shared settings?";
