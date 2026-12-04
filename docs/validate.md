@@ -398,6 +398,28 @@ report. Its cache checks reuse each context's cached prefix, so they need that
 memory free: when other programs leave too little, the engine evicts cached
 prefixes and the checks fail, naming what each lookup found.
 
+### Expert priority profiles
+
+A model whose routed experts stream from the SSD keeps a block's most-used
+experts resident longest when it knows which ones they are. Two environment
+variables teach it, and neither is a serve option: a profile is a teaching
+artifact of one workload on one installation, not a setting.
+
+- `SPLASH_EXPERT_ROUTE_TRACE=<file>` writes one JSON line per expert load: the
+  model's name, its weights' source identity (`sourceIdentity`), the block, the
+  phase, the rows routed and the experts routed.
+- `python3 dev/tools/expert_priority_profile.py TRACE -o profile.json` builds
+  the profile from the trace: each block's experts by how often it routed them.
+- `SPLASH_EXPERT_PRIORITY_PROFILE=<file>` reads that profile at a start: a
+  load claims the slots of a block's busiest experts first, while its reads
+  still go in expert order, which is the order they coalesce in.
+
+A profile is bound to the model's name and to the weights' source identity: one
+of another model, or of the same model installed differently, is ignored whole
+and reported on stderr. Record the trace on the workload the profile is for —
+an agent's prompts route differently from a chat turn — with one greedy request
+so the routing repeats.
+
 ## Serving benchmark
 
 `dev/benchmarks/serving` measures a server under concurrent requests and

@@ -100,6 +100,7 @@
 
 #include "metal/MetalBackend.hpp"
 #include "model/ExpertChunkLayout.hpp"
+#include "model/ExpertPriorityProfile.hpp"
 #include "model/ExpertStoreStats.hpp"
 #include "model/GgufImage.hpp"
 #include "model/SsdReaders.hpp"
@@ -125,6 +126,17 @@ struct StreamedBlocks final {
 };
 
 struct ExpertStoreOptions final {
+  // A profile's ranked experts, by block (--expert-priority, through
+  // SPLASH_EXPERT_PRIORITY_PROFILE): the ones a load claims slots for first,
+  // so a block's most-routed experts hold the slots a reclaim leaves longest.
+  // Empty without one.
+  ExpertPriorityHints priorityHints;
+  // The identity a route trace names: the model's name and its weights'
+  // sourceIdentity, and where the trace's file goes (SPLASH_EXPERT_ROUTE_TRACE),
+  // empty when no trace is kept.
+  std::string modelIdentity;
+  std::string weightManifestHash;
+  std::string routeTracePath;
   // Every byte the store allocates at its cap: its staging and tables
   // (ExpertStore::fixedBytes), and in the rest the chunks' slots, which hold
   // at least a block's experts of each size and all of a size of one block.

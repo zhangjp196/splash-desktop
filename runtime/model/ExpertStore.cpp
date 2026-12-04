@@ -302,6 +302,7 @@ struct ExpertStore::Impl {
   // The readers of a read-ahead read into this store's memory: they end the
   // pieces they took before it goes.
   ~Impl() {
+    if (trace) std::fclose(trace);
     if (ahead.batch) readers->stop(*ahead.batch);
   }
 
@@ -463,6 +464,12 @@ struct ExpertStore::Impl {
   // expert until its repack ran.
   std::vector<std::pair<uint32_t, uint32_t>> pending, staged;
   std::vector<uint8_t> waiting;
+  // A profile's ranked experts, by block (ExpertStoreOptions::priorityHints):
+  // the ones a load claims slots for first.
+  ExpertPriorityHints priorityHints;
+  // The identity a route trace names, and the trace itself while one is kept.
+  std::string modelIdentity, weightManifestHash;
+  std::FILE *trace = nullptr;
   uint32_t pendingBlock = kNoSlot;
   // A round's reads.
   Reads now;
@@ -528,6 +535,20 @@ void ExpertStore::Impl::route(uint32_t index, std::span<const std::span<const Mo
     }
   // Consecutive experts read together (stage).
   std::ranges::sort(pending);
+  // A profile's ranked experts claim the best slots first on this load event;
+  // the staging below keeps the expert order its reads coalesce in.
+  const auto hintBlock = priorityHints.find(index);
+  if (hintBlock != priorityHints.end()) {
+    const std::vector<uint32_t> &ranked = hintBlock->second;
+    const auto rank = [&](uint32_t expert) {
+      const auto found = std::ranges::find(ranked, expert);
+      return found == ranked.end() ? ranked.size() : static_cast<size_t>(found - ranked.begin());
+    };
+    std::ranges::sort(pending, [&](const auto &left, const auto &right) {
+      const size_t a = rank(left.first), b = rank(right.first);
+      return a != b ? a < b : left.first < right.first;
+    });
+  }
   uint32_t *table = static_cast<uint32_t *>(tables.contents()) + uint64_t{index} * shape.experts;
   for (auto &[expert, slot] : pending) {
     slot = size.recycling.claim(uint64_t{index} << 32 | expert, serial, chunk);
@@ -541,6 +562,32 @@ void ExpertStore::Impl::route(uint32_t index, std::span<const std::span<const Mo
     ++counters.resident;
   }
   use.read += pending.size();
+  if (hintBlock != priorityHints.end()) std::ranges::sort(pending);
+  // --expert-priority's teaching: what this load routed, as one line a
+  // profile is built from (dev/tools/expert_priority_profile.py).
+  if (trace) {
+    std::fprintf(trace, "{\"v\":2,\"model_identity\":\"");
+    for (const char c : modelIdentity) {
+      if (c == '\\' || c == '\"') std::fputc('\\', trace);
+      if (static_cast<unsigned char>(c) >= 0x20) std::fputc(c, trace);
+    }
+    std::fprintf(trace,
+                 "\",\"weight_manifest_hash\":\"%s\",\"block\":%u,\"phase\":\"%s\",\"rows\":%u,"
+                 "\"experts\":[",
+                 weightManifestHash.c_str(), index, chunk ? "prefill" : "decode", rows);
+    bool first = true;
+    for (uint32_t expert = 0; expert < shape.experts; ++expert) {
+      if (routedIn[expert] != serial) continue;
+      std::fprintf(trace, "%s%u", first ? "" : ",", expert);
+      first = false;
+    }
+    std::fputs("]}\n", trace);
+    if (std::fflush(trace) != 0 || std::ferror(trace)) {
+      std::fprintf(stderr, "expert route trace: write failed; tracing disabled\n");
+      std::fclose(trace);
+      trace = nullptr;
+    }
+  }
 }
 
 const ExpertStore::Impl::Group &ExpertStore::Impl::addGroup(Reads &reads, uint32_t index, uint32_t expert,
@@ -1131,6 +1178,13 @@ ExpertStore::ExpertStore(metal::MetalBackend &backend, StreamedBlocks streamed, 
   Impl &impl = *impl_;
   const Geometry &geometry = impl.geometry;
   if (!options.memoryBytes || !impl.readers) throw std::invalid_argument("invalid expert store");
+  impl.priorityHints = std::move(options.priorityHints);
+  impl.modelIdentity = std::move(options.modelIdentity);
+  impl.weightManifestHash = std::move(options.weightManifestHash);
+  if (!options.routeTracePath.empty()) {
+    impl.trace = std::fopen(options.routeTracePath.c_str(), "w");
+    if (!impl.trace) std::fprintf(stderr, "expert route trace: cannot create file; tracing disabled\n");
+  }
   impl.files = std::move(streamed.sources);
   impl.checks = std::move(streamed.checks);
   for (uint32_t block = 0; block < streamed.blocks.size(); ++block)

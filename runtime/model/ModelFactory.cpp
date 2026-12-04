@@ -1,6 +1,7 @@
 #include "ModelFactory.hpp"
 #include "model/DraftCheckpoint.hpp"
 #include "model/ExpertStore.hpp"
+#include "model/ExpertPriorityProfile.hpp"
 #include "model/GgufTarget.hpp"
 #include "model/QwenState.hpp"
 #include "model/QwenTargetLoader.hpp"
@@ -90,7 +91,28 @@ namespace {
 TargetWeights loadTarget(metal::MetalBackend &backend, WeightImages &images, const std::filesystem::path &root,
                          const ModelDescriptor &descriptor, const ModelLoadOptions &options) {
   // The weights that stream from their files read on the engine's readers.
-  const ExpertStoreOptions experts{.memoryBytes = options.expertMemoryBytes,
+  // --expert-priority: a profile ranks each block's experts by how often they
+  // are routed (SPLASH_EXPERT_PRIORITY_PROFILE), and
+  // SPLASH_EXPERT_ROUTE_TRACE records the routing one is built from. Both
+  // carry the model's name and its weights' source identity, so a profile of
+  // another model, or of weights installed differently, is ignored rather
+  // than followed.
+  const char *profilePath = std::getenv("SPLASH_EXPERT_PRIORITY_PROFILE");
+  const char *tracePath = std::getenv("SPLASH_EXPERT_ROUTE_TRACE");
+  const bool teaching = (profilePath && *profilePath) || (tracePath && *tracePath);
+  std::string modelIdentity, sourceIdentity;
+  if (teaching) {
+    modelIdentity = descriptor.name;
+    sourceIdentity = descriptor.sourceIdentity;
+  }
+  ExpertPriorityHints priorityHints;
+  if (profilePath && *profilePath && !modelIdentity.empty() && !sourceIdentity.empty())
+    priorityHints = loadExpertPriorityProfile(std::filesystem::path(profilePath), modelIdentity, sourceIdentity);
+  const ExpertStoreOptions experts{.priorityHints = std::move(priorityHints),
+                                   .modelIdentity = std::move(modelIdentity),
+                                   .weightManifestHash = std::move(sourceIdentity),
+                                   .routeTracePath = teaching && tracePath ? tracePath : "",
+                                   .memoryBytes = options.expertMemoryBytes,
                                    .floorBytes = options.expertFloorBytes,
                                    .floorShare = options.expertFloorShare,
                                    .readers = options.readers};
