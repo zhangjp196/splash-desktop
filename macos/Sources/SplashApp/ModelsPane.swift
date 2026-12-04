@@ -261,7 +261,7 @@ private struct ConfigRow: View {
     }
 
     private var canStart: Bool {
-        !model.isRunning && !model.isBusy && !config.missingFiles
+        !model.isRunning && !model.isBusy && !config.missingFiles && !config.missingDraft
     }
 
     var body: some View {
@@ -325,6 +325,8 @@ private struct ConfigRow: View {
         HStack(spacing: 4) {
             if config.missingFiles {
                 Pill(text: L10n.string("models.files_missing"), tint: SplashPalette.rose)
+            } else if config.missingDraft {
+                Pill(text: L10n.string("models.draft_missing"), tint: SplashPalette.rose)
             } else {
                 ForEach(Array(chips.prefix(4).enumerated()), id: \.offset) { _, chip in
                     Pill(text: chip)
@@ -444,6 +446,7 @@ private struct ConfigEditor: View {
     /// start, so the editor asks for the model before it lets go.
     private var canSave: Bool {
         !draft.settings.modelDirectory.trimmingCharacters(in: .whitespaces).isEmpty
+            && !draft.settings.localDraftMissing
     }
 
     private var hasChanges: Bool { draft != original }
@@ -564,9 +567,16 @@ private struct ConfigEditor: View {
             Spacer(minLength: 12)
 
             if !canSave {
-                Label(L10n.string("config.needs_model"), systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(SplashPalette.amber)
+                // A missing draft is the narrower reason: name it when the
+                // model is already chosen.
+                let missingModel = draft.settings.modelDirectory
+                    .trimmingCharacters(in: .whitespaces).isEmpty
+                Label(
+                    L10n.string(missingModel ? "config.needs_model" : "config.needs_draft"),
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.system(size: 10.5))
+                .foregroundStyle(SplashPalette.amber)
             }
         }
         .padding(.horizontal, 20)

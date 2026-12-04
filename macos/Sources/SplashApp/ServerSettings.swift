@@ -61,6 +61,19 @@ struct ServerSettings: Codable, Equatable {
     static let stateFormats = ["fp32", "bf16"]
     static let verifyRowsOptions = ["auto", "all"]
 
+    /// Whether a local target names no DFlash2 draft. The launcher prepares a
+    /// local model's files without asking the Hub, so a local target needs its
+    /// draft beside it: a folder, or a repository ID it downloads once. Without
+    /// one a start stops before the engine runs.
+    var localDraftMissing: Bool {
+        guard modelMode == .local else { return false }
+        let folder = draftDirectory.trimmingCharacters(in: .whitespaces)
+        let target = modelDirectory.trimmingCharacters(in: .whitespaces)
+        if !folder.isEmpty, folder != target { return false }
+        guard draftMode == "hub" else { return true }
+        return draftID.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
     /// Whether `value` is a repository ID the launcher takes for `--model`:
     /// `owner/repo`, each part alphanumeric or `_` at its ends and free of
     /// `--`, `..` and a `.git` end, as `server/serve_options.py` checks it.

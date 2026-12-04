@@ -226,6 +226,31 @@ enum SelfCheck {
                 == "local/a-b"
             && ServerSettings.localModelID(named: "", directory: "/") == "local/model"
 
+        // A local target needs the DFlash2 draft beside it: the launcher
+        // prepares local files without asking the Hub, so a start without one
+        // is refused before the engine runs. An upstream target names a
+        // repository the launcher fetches with its draft.
+        var draftless = ServerSettings.default
+        draftless.modelMode = .local
+        draftless.modelDirectory = "/tmp/selfcheck"
+        draftless.draftMode = "none"
+        draftless.draftDirectory = ""
+        var drafted = draftless
+        drafted.draftMode = "folder"
+        drafted.draftDirectory = "/tmp/selfcheck-draft"
+        var draftIsTarget = drafted
+        draftIsTarget.draftDirectory = "/tmp/selfcheck"
+        var upstreamTarget = draftless
+        upstreamTarget.modelMode = .upstream
+        upstreamTarget.modelID = "owner/repo"
+        passed = passed
+            && draftless.localDraftMissing
+            && !drafted.localDraftMissing
+            && draftIsTarget.localDraftMissing
+            && !upstreamTarget.localDraftMissing
+            && ModelConfig(settings: draftless).missingDraft
+            && !ModelConfig(settings: drafted).missingDraft
+
         var replaced = edited
         replaced.port = 8000
         replaced.apiKey = ""

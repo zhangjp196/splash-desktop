@@ -265,6 +265,18 @@ struct SettingsEditor: View {
                     prompt: L10n.string("field.draft.prompt")
                 )
             }
+            // A local model is prepared from the files beside it, with no
+            // request to the Hub, so the draft it decodes with has to be one.
+            if settings.localDraftMissing {
+                Label(
+                    L10n.string("config.needs_draft"),
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.system(size: 10.5))
+                .foregroundStyle(SplashPalette.amber)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 8)
+            }
             rowDivider
             SettingRow(
                 title: L10n.string("field.verify_rows"),

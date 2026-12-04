@@ -243,7 +243,7 @@
 "models.kind.mlx" = "MLX";
 "models.kind.hub" = "在线";
 "help.legacy_upstream" = "这条配置来自旧的在线模式。现在面板只服务本地模型：请先用「下载模型」把它拉到本地，再在这里选为目标。";
-"help.draft_folder" = "DFlash2 草稿的文件夹；它和普通模型一样由面板服务，来自 Hub 的先用「下载模型」拉下来。";
+"help.draft_folder" = "DFlash2 草稿的文件夹；本地模型没有它就无法启动。";
 "download.base.default" = "Hugging Face 默认目录（在用户主目录下）";
 "download.base.choose" = "选择 base 目录";
 "download.base.reset" = "改回 Hugging Face 默认目录";
@@ -296,6 +296,8 @@
 "config.sections" = "模型";
 "config.hint" = "只修改这个配置的模型；服务器共用的设置都在「设置」页。";
 "config.needs_model" = "请先选择模型再保存。";
+"config.needs_draft" = "请先选择 DFlash2 草稿文件夹再保存。";
+"models.draft_missing" = "缺少 draft";
 "config.group.mode" = "要服务什么";
 "config.review" = "启动时";
 "config.review.local" = "仅本机";

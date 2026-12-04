@@ -243,7 +243,7 @@
 "models.kind.mlx" = "MLX";
 "models.kind.hub" = "Online";
 "help.legacy_upstream" = "This configuration was saved by the older online mode. The panel serves local models now: download the model with Download model, then pick it as the target here.";
-"help.draft_folder" = "The DFlash2 draft\u2019s folder, a model the panel serves like any other; a Hub one is fetched by Download model first.";
+"help.draft_folder" = "The DFlash2 draft\u2019s folder, a model the panel serves like any other; a local model cannot start without one.";
 "download.base.default" = "Hugging Face default (under the home folder)";
 "download.base.choose" = "Choose the base folder";
 "download.base.reset" = "Use the Hugging Face default";
@@ -296,6 +296,8 @@
 "config.sections" = "Model";
 "config.hint" = "Only this configuration\u2019s model. The Settings tab holds everything the server shares.";
 "config.needs_model" = "Choose a model before saving.";
+"config.needs_draft" = "Choose the DFlash2 draft folder before saving.";
+"models.draft_missing" = "Draft missing";
 "config.group.mode" = "What to serve";
 "config.review" = "When you start";
 "config.review.local" = "Local only";

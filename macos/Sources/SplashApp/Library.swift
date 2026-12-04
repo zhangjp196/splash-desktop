@@ -19,6 +19,11 @@ struct ModelConfig: Codable, Identifiable, Equatable {
         return !directory.isEmpty && !FileManager.default.fileExists(atPath: directory)
     }
 
+    /// Whether a local target names no DFlash2 draft, which the launcher needs
+    /// beside the target: kept like one whose folder is gone, and unable to
+    /// start until the draft is chosen.
+    var missingDraft: Bool { settings.localDraftMissing }
+
     /// The name derived from the model it serves, when it serves one: what the
     /// editor opens an unnamed configuration on, and what an empty name falls
     /// back to.

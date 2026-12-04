@@ -655,7 +655,10 @@ final class AppModel: ObservableObject {
         case .upstream:
             return !modelID.trimmingCharacters(in: .whitespaces).isEmpty
         case .local:
-            return !modelDirectory.isEmpty
+            // A local model is served with its DFlash2 draft, which the
+            // launcher takes from the files beside the target: without one the
+            // start stops before the engine runs.
+            return !modelDirectory.isEmpty && !settings.localDraftMissing
         }
     }
 
