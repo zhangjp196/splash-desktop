@@ -10,4 +10,13 @@ __pycache__/
 .ruff_cache/
 dist/
 app/.build/
+macos/.build/
 install/download-token
+
+.idea/
+.atlas/
+.codegraph/
+.dsh-tmp/
+.openchamber/
+.cursor/
+.alma-snapshots
