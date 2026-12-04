@@ -37,6 +37,26 @@ enum class ThermalState : uint8_t {
 // critical.
 [[nodiscard]] ThermalState queryThermalState() noexcept;
 
+// The share of its configured prefill duty the engine keeps in this state,
+// which the native bootstrap applies to the pacer as it samples: a Mac that is
+// already dropping clocks is fed less work, so it cools instead of being
+// pushed at the same rate. Critical stops prefill until the Mac cools, which a
+// request waiting for it survives: a wait for scheduling does not consume its
+// resource wait limit.
+[[nodiscard]] inline double prefillThermalScale(ThermalState state) noexcept {
+  switch (state) {
+  case ThermalState::Nominal:
+    return 1.0;
+  case ThermalState::Fair:
+    return 0.75;
+  case ThermalState::Serious:
+    return 0.5;
+  case ThermalState::Critical:
+    return 0.0;
+  }
+  return 0.0;
+}
+
 // Emits only transitions, as MemoryStatusReporter does: the first state when
 // it is not nominal, then each change. macOS changes the state over seconds
 // to minutes of load, so the lines stay few.
