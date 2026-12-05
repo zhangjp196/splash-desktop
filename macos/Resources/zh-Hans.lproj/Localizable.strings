@@ -296,7 +296,7 @@
 "config.sections" = "模型";
 "config.hint" = "只修改这个配置的模型；服务器共用的设置都在「设置」页。";
 "config.needs_model" = "请先选择模型再保存。";
-"config.needs_draft" = "请先选择 DFlash2 草稿文件夹再保存。";
+"config.needs_draft" = "本地模型需要 DFlash2 草稿：选择它的文件夹，或者直接用 Hub 缓存里的那一份。";
 "models.draft_missing" = "缺少 draft";
 "config.group.mode" = "要服务什么";
 "config.review" = "启动时";
@@ -630,3 +630,16 @@
 "update.status.available" = "发现新版本（%@）。";
 "update.status.failed" = "无法检查更新，请稍后重试。";
 "update.status.unavailable" = "无法读取应用或发布版本号。";
+
+"unit.tokens" = "token";
+"field.loop_guard" = "思考循环保护";
+"help.loop_guard" = "思考块反复出现短周期时提前收尾，避免推理死循环跑满输出上限。";
+"field.compact_at" = "压缩长对话";
+"help.compact_at" = "提示词放不下回复时，把较早的轮次换成一段笔记：自动在提示词加回复会超出窗口时触发，按比例则在提示词达到该比例时触发。";
+"field.compact_keep" = "保留最新";
+"help.compact_keep" = "压缩时逐字保留的最新轮次 token 数；不填则保留窗口的四分之一，最多 20000。";
+"compact.off" = "关闭";
+"compact.auto" = "自动";
+"compact.three_quarters" = "窗口用到 75% 时";
+"compact.half" = "窗口用到 50% 时";
+"compact.keep.prompt" = "窗口的四分之一";

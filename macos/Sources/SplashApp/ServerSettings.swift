@@ -19,6 +19,10 @@ struct ServerSettings: Codable, Equatable {
         // Ten minutes keeps a chat responsive between pauses; the switch
         // beside it can keep the weights resident instead.
         static let residencySeconds = "600"
+        // --loop-guard: a thinking block that repeats a short token cycle
+        // closes at its thinking end, so a reasoning loop does not run to the
+        // output limit. Off passes nothing, the engine's own default.
+        static let loopGuard = false
         static let unloadIdleWeights = true
         // The SSD cache: off by default; the user turns it on in the panel.
         // When on, within a 16 GiB quota and a 32 GiB a day write budget.
@@ -183,6 +187,17 @@ struct ServerSettings: Codable, Equatable {
     /// Seconds without a request before the engine releases the weights
     /// (`--idle-release`), when `unloadIdleWeights` is on.
     var residencySeconds = First.residencySeconds
+    /// Whether a thinking block that repeats a short token cycle closes early
+    /// (`--loop-guard`): 256 thinking tokens repeating a cycle of at most 8,
+    /// after 64 of run-in, then the template's thinking end.
+    var loopGuard = First.loopGuard
+    /// How a chat request whose prompt would leave no room for the reply
+    /// compacts its older turns into a note (`--compact-at`): empty for off,
+    /// `auto`, or a fraction of the window such as `0.75`.
+    var compactAt = ""
+    /// The tokens of the newest turns a compaction keeps word for word
+    /// (`--compact-keep`); empty for a quarter of the window.
+    var compactKeep = ""
     /// Where the persistent SSD cache keeps its files (`--cache-dir`);
     /// empty is the server's own location.
     var cacheDir = ""
@@ -240,8 +255,8 @@ struct ServerSettings: Codable, Equatable {
         case draftMode, draftDirectory, draftID, mmproj, port
         case lanAccess, allowedHosts, allowedOrigins
         case languageOnly, kvFormat, stateFormat, neuralEngine, maxMemory, maxContext
-        case unloadIdleWeights, residencySeconds
-        case cacheDir
+        case unloadIdleWeights, residencySeconds, loopGuard
+        case cacheDir, compactAt, compactKeep
         case maxRequestSize, requestTimeout, maxImagePixels, decodeShare
         case allowIdleSleep, thinkingTokenBudget, thinkingEndText, announceServedName
         case apiKey, servedNames
@@ -258,8 +273,11 @@ struct ServerSettings: Codable, Equatable {
     /// default (`on`), which was not a choice the user made, so it reads as the
     /// new default — off. A row set that carries a version keeps the switch.
     /// `4` carries the idle-unload switch and moves the old ten-second
-    /// residency to the new ten-minute default.
-    static let currentVersion = "4"
+    /// residency to the new ten-minute default. `5` drops the eight options
+    /// the engine no longer takes (speculation, the eviction preset, the idle
+    /// spill and eviction, the prefill slice, the residency keep-alive); a row
+    /// set that carries them keeps nothing this build reads.
+    static let currentVersion = "5"
 
     /// The residency the app used to write by default. A value of exactly this
     /// from an older row set was the old default rather than a choice, and it
@@ -315,7 +333,15 @@ struct ServerSettings: Codable, Equatable {
         verifyRows = value(String.self, .verifyRows) ?? verifyRows
         unloadIdleWeights = value(Bool.self, .unloadIdleWeights) ?? unloadIdleWeights
         residencySeconds = value(String.self, .residencySeconds) ?? residencySeconds
+        loopGuard = value(Bool.self, .loopGuard) ?? loopGuard
         cacheDir = value(String.self, .cacheDir) ?? cacheDir
+        if let stored = value(String.self, .compactAt), Self.compactSetting(stored) != nil {
+            compactAt = stored
+        }
+        if let stored = value(String.self, .compactKeep),
+           Self.number(stored, in: 1...10_000_000) != nil {
+            compactKeep = stored
+        }
         // A configuration stored before the switch existed follows its quota:
         // a quota of `0` already meant "no disk cache", and one that named a
         // size meant the cache was on. One that named neither gets the
@@ -354,7 +380,7 @@ struct ServerSettings: Codable, Equatable {
 
     /// Row sets this build can read a choice from: the one it writes, and the
     /// ones before it, which already turned the SSD cache off by default.
-    static let knownVersions: Set<String> = ["2", "3", currentVersion]
+    static let knownVersions: Set<String> = ["2", "3", "4", currentVersion]
 
     /// The settings as the store's key/value rows, in a fixed order.
     var rows: [(key: String, value: String)] {
@@ -387,7 +413,10 @@ struct ServerSettings: Codable, Equatable {
             ("verifyRows", verifyRows),
             ("unloadIdleWeights", unloadIdleWeights ? "1" : "0"),
             ("residencySeconds", residencySeconds),
+            ("loopGuard", loopGuard ? "1" : "0"),
             ("cacheDir", cacheDir),
+            ("compactAt", compactAt),
+            ("compactKeep", compactKeep),
             ("diskCache", diskCache ? "1" : "0"),
             ("maxCacheDisk", maxCacheDisk),
             ("maxCacheDiskWrites", maxCacheDiskWrites),
@@ -451,6 +480,7 @@ struct ServerSettings: Codable, Equatable {
            Self.number(value, in: 1...86_400) != nil {
             residencySeconds = value
         }
+        if let value = rows["loopGuard"] { loopGuard = value == "1" }
         if let value = rows["maxCacheDisk"] { maxCacheDisk = value }
         // The switch's own row is a choice only once a build that knew it wrote
         // the rows with a version. A row set from before that carries the old
@@ -462,6 +492,12 @@ struct ServerSettings: Codable, Equatable {
             diskCache = value == "1"
         }
         if let value = rows["cacheDir"] { cacheDir = value }
+        if let value = rows["compactAt"], Self.compactSetting(value) != nil {
+            compactAt = value
+        }
+        if let value = Self.number(rows["compactKeep"], in: 1...10_000_000) {
+            compactKeep = String(value)
+        }
         if let value = rows["maxCacheDiskWrites"] { maxCacheDiskWrites = value }
         if let value = rows["maxRequestSize"] { maxRequestSize = value }
         if let value = rows["requestTimeout"], Self.duration(value) != nil {
@@ -520,6 +556,16 @@ struct ServerSettings: Codable, Equatable {
         if value.isEmpty || value == "off" { return value }
         let digits = value.last.map { "smh".contains($0) } == true ? value.dropLast() : value[...]
         guard !digits.isEmpty, digits.allSatisfy(\.isNumber) else { return nil }
+        return value
+    }
+
+    /// `--compact-at`'s value: off (empty), `auto`, or a fraction of the
+    /// window between 0 and 1.
+    static func compactSetting(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let value = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if value.isEmpty || value == "auto" { return value }
+        guard let fraction = Double(value), fraction > 0, fraction < 1 else { return nil }
         return value
     }
 

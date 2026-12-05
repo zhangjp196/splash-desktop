@@ -33,6 +33,20 @@ struct GlobalSettings: Codable, Equatable {
     var maxCacheDisk = ServerSettings.First.maxCacheDisk
     var maxCacheDiskWrites = ServerSettings.First.maxCacheDiskWrites
 
+    /// Whether a thinking block that repeats a short token cycle closes early
+    /// (`--loop-guard`): 256 thinking tokens repeating a cycle of at most 8,
+    /// after 64 of run-in, then the template's thinking end.
+    var loopGuard = ServerSettings.First.loopGuard
+    /// How a chat request whose prompt would leave no room for the reply
+    /// compacts its older turns into a note (`--compact-at`): empty for off,
+    /// `auto` for one that compacts when the prompt and the reply would pass
+    /// the window minus 1,024 tokens, or a fraction such as `0.75` for a share
+    /// of the window the prompt must reach.
+    var compactAt = ""
+    /// The tokens of the newest turns a compaction keeps word for word
+    /// (`--compact-keep`); empty for a quarter of the window, at most 20,000.
+    var compactKeep = ""
+
     /// The API's access and request policy.
     var apiKey = ""
     var servedNames = ""
@@ -58,6 +72,9 @@ struct GlobalSettings: Codable, Equatable {
         unloadIdleWeights = settings.unloadIdleWeights
         residencySeconds = settings.residencySeconds
         cacheDir = settings.cacheDir
+        loopGuard = settings.loopGuard
+        compactAt = settings.compactAt
+        compactKeep = settings.compactKeep
         diskCache = settings.diskCache
         maxCacheDisk = settings.maxCacheDisk
         maxCacheDiskWrites = settings.maxCacheDiskWrites
@@ -80,6 +97,9 @@ struct GlobalSettings: Codable, Equatable {
         settings.unloadIdleWeights = unloadIdleWeights
         settings.residencySeconds = residencySeconds
         settings.cacheDir = cacheDir
+        settings.loopGuard = loopGuard
+        settings.compactAt = compactAt
+        settings.compactKeep = compactKeep
         settings.diskCache = diskCache
         settings.maxCacheDisk = maxCacheDisk
         settings.maxCacheDiskWrites = maxCacheDiskWrites

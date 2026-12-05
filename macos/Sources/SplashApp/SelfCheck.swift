@@ -192,6 +192,9 @@ enum SelfCheck {
         edited.sparseKvMemory = "1200M"
         edited.verifyRows = "all"
         edited.residencySeconds = "45"
+        edited.loopGuard = true
+        edited.compactAt = "auto"
+        edited.compactKeep = "8000"
         edited.cacheDir = "/tmp/splash-cache"
         edited.diskCache = false
         edited.maxCacheDisk = "64G"
@@ -458,6 +461,11 @@ enum SelfCheck {
                 // nothing here asks for a cache that survives the server.
                 && carries("--max-cache-disk", "0")
                 && !launch.contains("--persistent-cache")
+                // A thinking loop is guarded, and a long conversation keeps
+                // its newest turns with a note.
+                && launch.contains("--loop-guard")
+                && carries("--compact-at", "auto")
+                && carries("--compact-keep", "8000")
                 && unsupported.allSatisfy { !launch.contains($0) }
             // Turning the idle unload off keeps the weights resident.
             reloaded.global.unloadIdleWeights = false
@@ -560,6 +568,8 @@ enum SelfCheck {
                 && !defaultLaunch.contains("--persistent-cache")
                 && carries(defaultLaunch, "--max-memory", ServerSettings.First.maxMemory)
                 && carries(defaultLaunch, "--max-context", ServerSettings.First.maxContext)
+                && !defaultLaunch.contains("--loop-guard")
+                && !defaultLaunch.contains("--compact-at")
                 && unsupported.allSatisfy { !defaultLaunch.contains($0) }
         }
 

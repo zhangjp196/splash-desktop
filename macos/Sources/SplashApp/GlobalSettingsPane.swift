@@ -371,6 +371,37 @@ struct GlobalSettingsPane: View {
                         .toggleStyle(.switch)
                         .tint(SplashPalette.cyan)
                 }
+                FieldColumn(title: L10n.string("field.loop_guard"), help: L10n.string("help.loop_guard")) {
+                    Toggle("", isOn: $model.global.loopGuard)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(SplashPalette.cyan)
+                }
+            }
+            rowDivider
+            // A conversation longer than the window keeps its newest turns and
+            // a note, which the server writes with its own small request.
+            SettingColumns {
+                FieldColumn(title: L10n.string("field.compact_at"), help: L10n.string("help.compact_at")) {
+                    Picker("", selection: $model.global.compactAt) {
+                        Text(verbatim: L10n.string("compact.off")).tag("")
+                        Text(verbatim: L10n.string("compact.auto")).tag("auto")
+                        Text(verbatim: L10n.string("compact.three_quarters")).tag("0.75")
+                        Text(verbatim: L10n.string("compact.half")).tag("0.5")
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                }
+                FieldColumn(title: L10n.string("field.compact_keep"), help: L10n.string("help.compact_keep")) {
+                    EditorField(
+                        text: $model.global.compactKeep,
+                        prompt: L10n.string("compact.keep.prompt"),
+                        monospaced: true,
+                        suffix: L10n.string("unit.tokens")
+                    )
+                    .disabled(model.global.compactAt.isEmpty)
+                    .opacity(model.global.compactAt.isEmpty ? 0.45 : 1)
+                }
             }
         }
     }

@@ -261,7 +261,7 @@ private struct ConfigRow: View {
     }
 
     private var canStart: Bool {
-        !model.isRunning && !model.isBusy && !config.missingFiles && !config.missingDraft
+        !model.isRunning && !model.isBusy && !config.missingFiles
     }
 
     var body: some View {
@@ -325,8 +325,6 @@ private struct ConfigRow: View {
         HStack(spacing: 4) {
             if config.missingFiles {
                 Pill(text: L10n.string("models.files_missing"), tint: SplashPalette.rose)
-            } else if config.missingDraft {
-                Pill(text: L10n.string("models.draft_missing"), tint: SplashPalette.rose)
             } else {
                 ForEach(Array(chips.prefix(4).enumerated()), id: \.offset) { _, chip in
                     Pill(text: chip)
@@ -446,7 +444,6 @@ private struct ConfigEditor: View {
     /// start, so the editor asks for the model before it lets go.
     private var canSave: Bool {
         !draft.settings.modelDirectory.trimmingCharacters(in: .whitespaces).isEmpty
-            && !draft.settings.localDraftMissing
     }
 
     private var hasChanges: Bool { draft != original }

@@ -296,7 +296,7 @@
 "config.sections" = "Model";
 "config.hint" = "Only this configuration\u2019s model. The Settings tab holds everything the server shares.";
 "config.needs_model" = "Choose a model before saving.";
-"config.needs_draft" = "Choose the DFlash2 draft folder before saving.";
+"config.needs_draft" = "A local model serves with a DFlash2 draft: choose its folder, or let the one in your Hub cache serve.";
 "models.draft_missing" = "Draft missing";
 "config.group.mode" = "What to serve";
 "config.review" = "When you start";
@@ -633,3 +633,16 @@
 "update.status.available" = "A newer version (%@) is available.";
 "update.status.failed" = "Could not check for updates. Try again later.";
 "update.status.unavailable" = "Could not read the app or release version.";
+
+"unit.tokens" = "tokens";
+"field.loop_guard" = "Loop guard";
+"help.loop_guard" = "End a thinking block that repeats a short token cycle, so a reasoning loop does not run to the output limit.";
+"field.compact_at" = "Compact long chats";
+"help.compact_at" = "Replace a conversation\u2019s older turns with a note when the prompt would leave no room for the reply: Auto compacts once the prompt and the reply would pass the window, a share once the prompt reaches it.";
+"field.compact_keep" = "Keep the newest";
+"help.compact_keep" = "Tokens of the newest turns a compaction keeps word for word; unset keeps a quarter of the window, at most 20,000.";
+"compact.off" = "Off";
+"compact.auto" = "Auto";
+"compact.three_quarters" = "At 75% of the window";
+"compact.half" = "At 50% of the window";
+"compact.keep.prompt" = "a quarter of the window";

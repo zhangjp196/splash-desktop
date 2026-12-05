@@ -655,10 +655,10 @@ final class AppModel: ObservableObject {
         case .upstream:
             return !modelID.trimmingCharacters(in: .whitespaces).isEmpty
         case .local:
-            // A local model is served with its DFlash2 draft, which the
-            // launcher takes from the files beside the target: without one the
-            // start stops before the engine runs.
-            return !modelDirectory.isEmpty && !settings.localDraftMissing
+            // A local model's DFlash2 draft comes from the folder it names or
+            // from the one its family's Hub cache holds, which the start
+            // checks before the engine runs.
+            return !modelDirectory.isEmpty
         }
     }
 
@@ -807,6 +807,19 @@ final class AppModel: ObservableObject {
         } else {
             arguments += ["--idle-release", "off"]
         }
+        // A thinking block that repeats a short cycle closes at its thinking
+        // end rather than running to the output limit.
+        if global.loopGuard {
+            arguments.append("--loop-guard")
+        }
+        // A chat request whose prompt would leave no room for the reply keeps
+        // its newest turns and a note.
+        let compact = global.compactAt.trimmingCharacters(in: .whitespaces)
+        if !compact.isEmpty {
+            arguments += ["--compact-at", compact]
+            let keep = global.compactKeep.trimmingCharacters(in: .whitespaces)
+            if !keep.isEmpty { arguments += ["--compact-keep", keep] }
+        }
         if !global.maxRequestSize.isEmpty {
             arguments += ["--max-request-size", global.maxRequestSize]
         }
@@ -842,10 +855,41 @@ final class AppModel: ObservableObject {
         return arguments
     }
 
+    /// Why a local model cannot start for want of a DFlash2 draft, or nil:
+    /// the launcher takes the draft its family's Hub cache holds, and says why
+    /// when the cache holds none, without asking the Hub.
+    private func draftRefusal(python: URL, launcher: URL) -> String? {
+        let process = Process()
+        process.executableURL = python
+        process.arguments = [launcher.path, "draft-check", modelDirectory]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do {
+            try process.run()
+        } catch {
+            return error.localizedDescription
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus != 0 else { return nil }
+        let text = String(decoding: data, as: UTF8.self)
+        let lines = text.split(separator: "\n").map(String.init)
+        return lines.last ?? L10n.string("error.draft_missing")
+    }
+
     func start() {
         guard canStart else { return }
         guard let executable = Runtime.python, let launcher = Runtime.launcher else {
             phase = .failed(L10n.string("error.no_runtime"))
+            return
+        }
+        // A local start without a draft folder takes the draft the family's
+        // cache holds; one the cache has none of stops before the engine runs.
+        if modelMode == .local, settings.localDraftMissing,
+           let reason = draftRefusal(python: executable, launcher: launcher) {
+            append("error: \(reason)\n")
+            phase = .failed(reason)
             return
         }
         resetLog()
