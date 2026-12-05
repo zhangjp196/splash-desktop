@@ -48,6 +48,7 @@ SERVER_FILES = (
     "constraints.py",
     "output.py",
     "frontend.py",
+    "compaction.py",
     "chat_templates.py",
     "diagnostics.py",
     "chat_messages.py",

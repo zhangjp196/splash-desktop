@@ -150,6 +150,7 @@ class PackageTests(unittest.TestCase):
                 {p.name for p in (stage / "server").iterdir()},
                 {*package.SERVER_FILES, "dialects", "chat-assets"},
             )
+            self.assertTrue((stage / "server/compaction.py").is_file())
             self.assertEqual(
                 {p.name for p in (stage / "server/dialects").iterdir()},
                 set(package.DIALECT_FILES),
