@@ -230,6 +230,12 @@ def parse_cache_dir(value):
     return Path(value).expanduser().absolute()
 
 
+def parse_profile_file(value):
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must name a profile file")
+    return Path(value).expanduser().absolute()
+
+
 def parse_chat_template_file(value):
     if not value.strip():
         raise argparse.ArgumentTypeError("must name a Jinja chat template file")
@@ -676,6 +682,21 @@ SERVE_OPTIONS = (
             "see streamed experts)",
         ),
         engine=EngineArgument("--expert-memory"),
+        needs="experts",
+    ),
+    ServeOption(
+        "--expert-priority",
+        "memory",
+        dict(
+            type=parse_profile_file,
+            default=None,
+            metavar="PROFILE",
+            help="a profile of each MoE block's most-routed experts, built by "
+            "dev/tools/expert_priority_profile.py from a trace recorded with "
+            "SPLASH_EXPERT_ROUTE_TRACE; a load claims their slots first (see "
+            "expert priority profiles in validate.md)",
+        ),
+        engine=EngineArgument("--expert-priority"),
         needs="experts",
     ),
     ServeOption(

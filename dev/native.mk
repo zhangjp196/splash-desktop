@@ -250,6 +250,9 @@ TEST_LOOP_GUARD := $(ENGINE_TEST_BUILD)/loop-guard
 TEST_PREFILL_PACER := $(ENGINE_TEST_BUILD)/prefill-pacer
 TEST_FAN_STATE := $(ENGINE_TEST_BUILD)/fan-state
 TEST_EXPERT_PRIORITY_PROFILE := $(ENGINE_TEST_BUILD)/expert-priority-profile
+TEST_LOOP_GUARD_ASAN := $(ENGINE_SANITIZER_BUILD)/loop-guard-asan-ubsan
+TEST_PREFILL_PACER_ASAN := $(ENGINE_SANITIZER_BUILD)/prefill-pacer-asan-ubsan
+TEST_FAN_STATE_ASAN := $(ENGINE_SANITIZER_BUILD)/fan-state-asan-ubsan
 TEST_CACHE_DIRECTORY := $(ENGINE_TEST_BUILD)/cache-directory
 TEST_DISK_SPACE := $(ENGINE_TEST_BUILD)/disk-space
 TEST_PERSISTENT_CACHE := $(ENGINE_TEST_BUILD)/persistent-cache
@@ -385,7 +388,8 @@ SANITIZER_CONFIG_TARGETS := $(TEST_SLOT_FILE_ASAN) $(TEST_SLOT_FILE_TSAN) \
 	$(TEST_ELASTIC_KV_ASAN) $(TEST_ELASTIC_KV_TSAN) \
 	$(TEST_SLOT_RECYCLER_ASAN) $(TEST_SLOT_RECYCLER_TSAN) \
 	$(TEST_MEMORY_PLAN_ASAN) $(TEST_MEMORY_AUDIT_ASAN) $(TEST_STATUS_ASAN) $(TEST_JSON_WRITER_ASAN) \
-	$(TEST_MEMORY_LEDGER_ASAN)
+	$(TEST_MEMORY_LEDGER_ASAN) \
+	$(TEST_LOOP_GUARD_ASAN) $(TEST_PREFILL_PACER_ASAN)
 
 # Every native test, benchmark and tool depends on the engine's and the tests'
 # headers, and compiles and links its other prerequisites in the order it
@@ -428,13 +432,18 @@ $(TEST_MEMORY_LEDGER) $(TEST_MEMORY_LEDGER_ASAN): runtime/metal/DeviceCapabiliti
 		dev/tests/engine/memory_ledger_test.cpp
 $(TEST_Q8_CPU_TEST): dev/tests/engine/q8_paged_kv_test.cc
 $(TEST_LEGACY_WEIGHT_CACHE): dev/tests/engine/legacy_weight_cache_test.cpp
-$(TEST_LOOP_GUARD): dev/tests/engine/loop_guard_test.cpp
-$(TEST_PREFILL_PACER): dev/tests/engine/prefill_pacer_test.cpp
+$(TEST_LOOP_GUARD) $(TEST_LOOP_GUARD_ASAN): dev/tests/engine/loop_guard_test.cpp
+$(TEST_PREFILL_PACER) $(TEST_PREFILL_PACER_ASAN): dev/tests/engine/prefill_pacer_test.cpp
 # FanState reads AppleSMC through IOKit, which the framework-less rule does not
 # link.
 $(TEST_FAN_STATE): dev/tests/engine/fan_state_test.cpp runtime/engine/FanState.cpp | $(ENGINE_TEST_BUILD)
 	$(RUN_CONFIGURED) $(CXX) $(ENGINE_TEST_CXXFLAGS) $(TEST_INPUTS) \
 		-framework IOKit -framework CoreFoundation -o $@
+# Its own recipe links IOKit, which the shared sanitizer rule does not, so it
+# takes that rule's flags and this build's configuration itself.
+$(TEST_FAN_STATE_ASAN): BUILD_CONFIG := $(TEST_CONFIG_DIGEST)
+$(TEST_FAN_STATE_ASAN): dev/tests/engine/fan_state_test.cpp runtime/engine/FanState.cpp | $(ENGINE_SANITIZER_BUILD)
+	$(RUN_CONFIGURED) $(CXX) $(ENGINE_SANITIZER_CXXFLAGS) -fsanitize=address,undefined $(TEST_INPUTS) -framework IOKit -framework CoreFoundation -o $@
 
 $(TEST_WEIGHT_SOURCE) $(TEST_GGUF_FILE) $(TEST_MEMORY_TEST) $(TEST_KV_PAGE_CACHE_TEST) \
 		$(TEST_DRAFT_CONTEXT_PLAN_TEST) $(TEST_RAGGED_SCHEDULER_TEST) $(TEST_MODEL_BOUNDARY_TEST) \
@@ -1123,6 +1132,9 @@ test-sanitizers-asan: $(filter %-asan-ubsan,$(SANITIZER_CONFIG_TARGETS)) \
 	$(ASAN_TEST_ENV) $(TEST_MEMORY_AUDIT_ASAN)
 	$(ASAN_TEST_ENV) $(TEST_STATUS_ASAN) dev/tests/engine/status_golden.json dev/tests/engine/status_variants_golden.jsonl
 	$(ASAN_TEST_ENV) $(TEST_JSON_WRITER_ASAN)
+	$(ASAN_TEST_ENV) $(TEST_LOOP_GUARD_ASAN)
+	$(ASAN_TEST_ENV) $(TEST_PREFILL_PACER_ASAN)
+	$(ASAN_TEST_ENV) $(TEST_FAN_STATE_ASAN)
 	$(ASAN_TEST_ENV) $(TEST_MEMORY_LEDGER_ASAN)
 
 test-sanitizers-tsan: $(filter-out $(SANITIZER_TSAN_ALONE),$(filter %-tsan,$(SANITIZER_CONFIG_TARGETS)))
