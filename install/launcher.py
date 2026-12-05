@@ -28,7 +28,7 @@ if __name__ == "__main__" and not __package__:
 # exists.
 from server import diagnostics, serve_options, serve_record, unix_socket
 
-from . import clients, paths
+from . import clients, local, paths
 from . import models as model_artifacts
 
 ROOT = paths.ROOT
@@ -677,6 +677,27 @@ def parse_args(argv=None):
     )
     parser.add_argument("--version", action="version", version=_version())
     commands = parser.add_subparsers(dest="command", required=True)
+    report = commands.add_parser(
+        "draft-check",
+        help="print the DFlash2 draft a local model starts with",
+        description="Print the directory of the DFlash2 draft a local model "
+        "serves with: its own named one, or the one the Hugging Face cache "
+        "holds for its family, which preparing local files takes without "
+        "asking the Hub. Exits 1 and says why when it has none.",
+        allow_abbrev=False,
+    )
+    report.add_argument(
+        "target",
+        metavar="TARGET",
+        type=_local_path,
+        help="the model's GGUF file (with its shards beside it) or model directory",
+    )
+    report.add_argument(
+        "--draft",
+        metavar="DIRECTORY",
+        type=_local_path,
+        help="the draft's own directory, instead of the family's cached one",
+    )
     server = commands.add_parser(
         "serve",
         help="run the local server; Ctrl+C stops it",
@@ -771,8 +792,11 @@ def parse_args(argv=None):
             client_args = client_args[1:]
     else:
         args = parser.parse_args(argv)
-    # An explicit --port wins; SPLASH_PORT is read only without one.
-    args.explicit_port = args.port is not None
+    # An explicit --port wins; SPLASH_PORT is read only without one. A report
+    # connects nowhere, so it names no port.
+    args.explicit_port = getattr(args, "port", None) is not None
+    if args.command == "draft-check":
+        return args
     if not args.explicit_port:
         try:
             args.port = _environment_port()
@@ -803,6 +827,17 @@ def parse_args(argv=None):
         parser.error("arguments after -- are only supported for coding clients")
     args.client_args = client_args
     return args
+
+
+def draft_check(args):
+    """The draft a local model would serve with, printed, or why it has none."""
+    try:
+        directory = local.draft_directory(args.target, args.draft)
+    except (model_artifacts.ModelError, OSError) as error:
+        diagnostics.print_line(f"error: {error}", error=True)
+        return 1
+    print(directory)
+    return 0
 
 
 def _add_port(parser, help_text=None):
@@ -844,6 +879,8 @@ def main(argv=None):
             )
         raise
     try:
+        if args.command == "draft-check":
+            return draft_check(args)
         return serve(args) if args.command == "serve" else coding_client(args)
     except LauncherError as error:
         if not error.said:

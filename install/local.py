@@ -286,6 +286,25 @@ def _projector(mmproj, repo, family):
     return mmproj.name, header
 
 
+def draft_directory(target, draft=None, *, mmproj=None, language_only=False):
+    """Where a local model's DFlash2 draft is: `draft`, or the one the Hugging
+    Face cache holds for its family, which preparing local files takes without
+    asking the Hub. Raises ModelError when it has none, which a start would
+    stop for."""
+    target = _path(target)
+    try:
+        with tempfile.TemporaryDirectory(prefix="splash-draft-") as scratch:
+            _, inspected = _inspect(
+                target,
+                None if mmproj is None else _path(mmproj),
+                language_only,
+                Path(scratch),
+            )
+            return _draft(inspected.family, None if draft is None else _path(draft))
+    except ModelError as error:
+        raise type(error)(f"cannot prepare {target}: {error}") from None
+
+
 def _draft(family, draft):
     """The draft's files: the directory draft, or else, without one, the
     draft released for family at the commit the Hugging Face cache records
