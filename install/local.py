@@ -300,9 +300,17 @@ def draft_directory(target, draft=None, *, mmproj=None, language_only=False):
                 language_only,
                 Path(scratch),
             )
-            return _draft(inspected.family, None if draft is None else _path(draft))
+            found = _draft(inspected.family, None if draft is None else _path(draft))
     except ModelError as error:
         raise type(error)(f"cannot prepare {target}: {error}") from None
+    # The files of a draft directory, or of the cached snapshot that stands in
+    # for one, all lie in that directory.
+    if not found.paths:
+        raise ModelError(
+            f"cannot prepare {target}: the draft {found.name} is not in the "
+            f"Hugging Face cache; download it, or pass its directory as draft"
+        )
+    return Path(next(iter(found.paths.values()))).parent
 
 
 def _draft(family, draft):

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <filesystem>
 #include <string_view>
 #include <unordered_map>
@@ -20,6 +21,13 @@ using ExpertPriorityHints = std::unordered_map<uint32_t, std::vector<uint32_t>>;
 // coalesce in.
 void rankPendingExperts(std::vector<std::pair<uint32_t, uint32_t>> &pending,
                         const std::vector<uint32_t> *ranked);
+
+// The name a profile and its trace bind to, from the directory the engine was
+// given: its last path component, without the whitespace a folder name may
+// carry. A descriptor names an installation's own directory, an absolute path
+// whose leading components say where one machine keeps it, which a profile of
+// the same model on another machine must still match.
+[[nodiscard]] std::string expertModelIdentity(std::string name);
 
 [[nodiscard]] ExpertPriorityHints loadExpertPriorityProfile(const std::filesystem::path &path,
                                                            std::string_view modelIdentity,

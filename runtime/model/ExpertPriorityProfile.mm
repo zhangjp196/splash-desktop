@@ -40,6 +40,13 @@ void rankPendingExperts(std::vector<std::pair<uint32_t, uint32_t>> &pending,
   });
 }
 
+std::string expertModelIdentity(std::string name) {
+  if (const size_t slash = name.find_last_of('/'); slash != std::string::npos)
+    name.erase(0, slash + 1);
+  while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.pop_back();
+  return name;
+}
+
 ExpertPriorityHints loadExpertPriorityProfile(const std::filesystem::path &path, std::string_view modelIdentity,
                                               std::string_view weightManifestHash, uint32_t topK) {
   if (path.empty()) return {};

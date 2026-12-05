@@ -106,8 +106,11 @@ TargetWeights loadTarget(metal::MetalBackend &backend, WeightImages &images, con
     if (fromEnvironment) profilePath = fromEnvironment;
   }
   // Both carry the model's name and its weights' source identity, so a profile
-  // of another model, or of weights installed differently, is ignored.
-  std::string modelIdentity = descriptor.name;
+  // of another model, or of weights installed differently, is ignored. The
+  // name is the installation's own directory name: a descriptor names the
+  // directory the engine was given, an absolute path whose leading directories
+  // say where this machine keeps it, which a profile must not be bound to.
+  std::string modelIdentity = expertModelIdentity(descriptor.name);
   std::string sourceIdentity = descriptor.sourceIdentity;
   ExpertPriorityHints priorityHints;
   if (!profilePath.empty() && !modelIdentity.empty() && !sourceIdentity.empty())

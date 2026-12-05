@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 using splash::model::loadExpertPriorityProfile;
+using splash::model::expertModelIdentity;
 using splash::model::rankPendingExperts;
 using splash::test::require;
 
@@ -68,6 +69,14 @@ int main() {
             "a profile with an impossible load count was followed");
     // A load claims its slots in a profile's rank order, then stages the
     // reads in expert order: the ranked experts first, then the rest by id.
+    // A profile binds to an installation's directory name, not to the path
+    // this machine keeps it under.
+    require(expertModelIdentity("/models/a/Inkling 2 Mini ") == "Inkling 2 Mini",
+            "the identity kept the path or its trailing space");
+    require(expertModelIdentity("/x/.resolved/8f2c") == "8f2c",
+            "the identity of an assembly is its resolved directory");
+    require(expertModelIdentity("Qwen3.8-27B") == "Qwen3.8-27B",
+            "a bare name was not the identity");
     std::vector<std::pair<uint32_t, uint32_t>> pending{{7, 0}, {4, 0}, {9, 0}};
     const std::vector<uint32_t> ranked{9, 4};
     rankPendingExperts(pending, &ranked);
