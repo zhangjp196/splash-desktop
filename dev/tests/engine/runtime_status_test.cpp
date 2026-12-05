@@ -1014,8 +1014,10 @@ void testThermalStateStatus() {
         std::pair{ThermalState::Serious, "serious"},
         std::pair{ThermalState::Critical, "critical"}}) {
     const std::string json = status(state);
+    // The fans' reading follows the thermal state, which stays beside the
+    // memory pressure.
     require(json.find("\"memory_pressure\":\"normal\",\"thermal_state\":\"" +
-                      std::string(name) + "\",\"admission\":") != std::string::npos,
+                      std::string(name) + "\",\"fans\":{\"available\":") != std::string::npos,
             std::string("the thermal state ") + name + " is missing or misspelled");
     require(json.find("\"ready\":true") != std::string::npos,
             std::string("the thermal state ") + name + " made the engine unready");
