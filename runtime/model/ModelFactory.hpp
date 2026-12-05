@@ -50,6 +50,9 @@ using TargetWeights =
 // says (gguf::float16Planes, --weights).
 struct ModelLoadOptions final {
   uint64_t streamedTableBytes = 0;
+  // --expert-priority: the profile whose ranked experts a load claims slots
+  // for first (model/ExpertPriorityProfile.hpp); empty for none.
+  std::string expertPriorityProfile;
   uint64_t expertMemoryBytes = 0;
   uint64_t expertFloorBytes = 0;
   double expertFloorShare = kExpertFloorShare;

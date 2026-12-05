@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <ranges>
 #include <set>
 
 namespace splash::model {
@@ -25,6 +26,19 @@ bool unsignedInteger(id value, uint32_t &result) {
 void warning(const char *message) { std::fprintf(stderr, "expert priority profile: %s; ignored\n", message); }
 
 } // namespace
+
+void rankPendingExperts(std::vector<std::pair<uint32_t, uint32_t>> &pending,
+                        const std::vector<uint32_t> *ranked) {
+  if (!ranked) return;
+  const auto rank = [&](uint32_t expert) {
+    const auto found = std::ranges::find(*ranked, expert);
+    return found == ranked->end() ? ranked->size() : static_cast<size_t>(found - ranked->begin());
+  };
+  std::ranges::sort(pending, [&](const auto &left, const auto &right) {
+    const size_t a = rank(left.first), b = rank(right.first);
+    return a != b ? a < b : left.first < right.first;
+  });
+}
 
 ExpertPriorityHints loadExpertPriorityProfile(const std::filesystem::path &path, std::string_view modelIdentity,
                                               std::string_view weightManifestHash, uint32_t topK) {

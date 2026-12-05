@@ -84,6 +84,9 @@ struct NativeArguments final {
   // (RuntimeResourcesConfig::pleMemory, expertMemory).
   StreamedSetting pleMemory;
   StreamedSetting expertMemory;
+  // --expert-priority: a path of a profile of each block's most-routed
+  // experts (model/ExpertPriorityProfile.hpp), empty for none.
+  std::string expertPriorityProfile;
   // --sparse-kv-memory BYTES|auto: the target of a block-sparse target's hot
   // block cache; none, auto, its floor (RuntimeResourcesConfig::sparseKvMemory).
   std::optional<uint64_t> sparseKvMemory;

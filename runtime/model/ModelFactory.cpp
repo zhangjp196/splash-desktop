@@ -97,21 +97,25 @@ TargetWeights loadTarget(metal::MetalBackend &backend, WeightImages &images, con
   // carry the model's name and its weights' source identity, so a profile of
   // another model, or of weights installed differently, is ignored rather
   // than followed.
-  const char *profilePath = std::getenv("SPLASH_EXPERT_PRIORITY_PROFILE");
+  // The option names a profile; the environment names one too, and the option
+  // wins. SPLASH_EXPERT_ROUTE_TRACE records what a profile is built from.
   const char *tracePath = std::getenv("SPLASH_EXPERT_ROUTE_TRACE");
-  const bool teaching = (profilePath && *profilePath) || (tracePath && *tracePath);
-  std::string modelIdentity, sourceIdentity;
-  if (teaching) {
-    modelIdentity = descriptor.name;
-    sourceIdentity = descriptor.sourceIdentity;
+  std::string profilePath = options.expertPriorityProfile;
+  if (profilePath.empty()) {
+    const char *fromEnvironment = std::getenv("SPLASH_EXPERT_PRIORITY_PROFILE");
+    if (fromEnvironment) profilePath = fromEnvironment;
   }
+  // Both carry the model's name and its weights' source identity, so a profile
+  // of another model, or of weights installed differently, is ignored.
+  std::string modelIdentity = descriptor.name;
+  std::string sourceIdentity = descriptor.sourceIdentity;
   ExpertPriorityHints priorityHints;
-  if (profilePath && *profilePath && !modelIdentity.empty() && !sourceIdentity.empty())
+  if (!profilePath.empty() && !modelIdentity.empty() && !sourceIdentity.empty())
     priorityHints = loadExpertPriorityProfile(std::filesystem::path(profilePath), modelIdentity, sourceIdentity);
   const ExpertStoreOptions experts{.priorityHints = std::move(priorityHints),
                                    .modelIdentity = std::move(modelIdentity),
                                    .weightManifestHash = std::move(sourceIdentity),
-                                   .routeTracePath = teaching && tracePath ? tracePath : "",
+                                   .routeTracePath = tracePath ? tracePath : "",
                                    .memoryBytes = options.expertMemoryBytes,
                                    .floorBytes = options.expertFloorBytes,
                                    .floorShare = options.expertFloorShare,

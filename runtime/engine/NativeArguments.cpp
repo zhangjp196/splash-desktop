@@ -187,6 +187,9 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       result.pleMemory = parseStreamedSetting(option, value);
     } else if (option == "--expert-memory") {
       result.expertMemory = parseStreamedSetting(option, value);
+    } else if (option == "--expert-priority") {
+      if (value.empty()) throw UsageError("--expert-priority requires a profile path");
+      result.expertPriorityProfile = std::string(value);
     } else if (option == "--sparse-kv-memory") {
       uint64_t bytes = 0;
       if (value != "auto" && !parsePositive(value, bytes))

@@ -162,6 +162,10 @@ struct RuntimeResourcesConfig {
   // store. A size that holds every expert loads them with their layers and
   // says it is ignored, and so does a dense target.
   StreamedSetting expertMemory;
+  // --expert-priority: a profile of each block's most-routed experts, which a
+  // load claims slots for first (model/ExpertPriorityProfile.hpp). Empty for
+  // none; SPLASH_EXPERT_PRIORITY_PROFILE names one too, and the option wins.
+  std::string expertPriorityProfile;
   // --sparse-kv-memory: the target of a spill-capable target's hot block
   // cache, at least its floor; none (auto) keeps its floor.
   std::optional<uint64_t> sparseKvMemory;

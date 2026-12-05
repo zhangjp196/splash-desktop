@@ -538,17 +538,7 @@ void ExpertStore::Impl::route(uint32_t index, std::span<const std::span<const Mo
   // A profile's ranked experts claim the best slots first on this load event;
   // the staging below keeps the expert order its reads coalesce in.
   const auto hintBlock = priorityHints.find(index);
-  if (hintBlock != priorityHints.end()) {
-    const std::vector<uint32_t> &ranked = hintBlock->second;
-    const auto rank = [&](uint32_t expert) {
-      const auto found = std::ranges::find(ranked, expert);
-      return found == ranked.end() ? ranked.size() : static_cast<size_t>(found - ranked.begin());
-    };
-    std::ranges::sort(pending, [&](const auto &left, const auto &right) {
-      const size_t a = rank(left.first), b = rank(right.first);
-      return a != b ? a < b : left.first < right.first;
-    });
-  }
+  rankPendingExperts(pending, hintBlock == priorityHints.end() ? nullptr : &hintBlock->second);
   uint32_t *table = static_cast<uint32_t *>(tables.contents()) + uint64_t{index} * shape.experts;
   for (auto &[expert, slot] : pending) {
     slot = size.recycling.claim(uint64_t{index} << 32 | expert, serial, chunk);

@@ -299,6 +299,11 @@ OPTIONS = {
     ),
     "--allow-idle-sleep": ([(["--allow-idle-sleep"], True)], []),
     "--loop-guard": ([(["--loop-guard"], True)], []),
+    "--expert-priority": values(
+        "--expert-priority",
+        {"~/p.json": Path("~/p.json").expanduser().absolute()},
+        ("", " "),
+    ),
     "--compact-at": values(
         "--compact-at", {"auto": "auto", "0.5": 0.5}, ("0", "1", "1.5", "-0.5", "half")
     ),

@@ -410,9 +410,10 @@ artifact of one workload on one installation, not a setting.
   phase, the rows routed and the experts routed.
 - `python3 dev/tools/expert_priority_profile.py TRACE -o profile.json` builds
   the profile from the trace: each block's experts by how often it routed them.
-- `SPLASH_EXPERT_PRIORITY_PROFILE=<file>` reads that profile at a start: a
-  load claims the slots of a block's busiest experts first, while its reads
-  still go in expert order, which is the order they coalesce in.
+- `--expert-priority PROFILE` (or `SPLASH_EXPERT_PRIORITY_PROFILE=<file>`)
+  reads that profile at a start: a load claims the slots of a block's busiest
+  experts first, while its reads still go in expert order, which is the order
+  they coalesce in. The option wins over the environment.
 
 A profile is bound to the model's name and to the weights' source identity: one
 of another model, or of the same model installed differently, is ignored whole

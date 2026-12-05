@@ -6,12 +6,16 @@
 #include "TestChecks.hpp"
 #include "model/ExpertPriorityProfile.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
+#include <vector>
 #include <unistd.h>
 
 using splash::model::loadExpertPriorityProfile;
+using splash::model::rankPendingExperts;
 using splash::test::require;
 
 namespace {
@@ -62,6 +66,18 @@ int main() {
     file.close();
     require(loadExpertPriorityProfile(path, "model", "hash-a").empty(),
             "a profile with an impossible load count was followed");
+    // A load claims its slots in a profile's rank order, then stages the
+    // reads in expert order: the ranked experts first, then the rest by id.
+    std::vector<std::pair<uint32_t, uint32_t>> pending{{7, 0}, {4, 0}, {9, 0}};
+    const std::vector<uint32_t> ranked{9, 4};
+    rankPendingExperts(pending, &ranked);
+    require(pending == std::vector<std::pair<uint32_t, uint32_t>>{{9, 0}, {4, 0}, {7, 0}},
+            "the pending experts did not take the profile's rank order");
+    // Without a profile the expert order is what it was.
+    std::ranges::sort(pending);
+    rankPendingExperts(pending, nullptr);
+    require(pending == std::vector<std::pair<uint32_t, uint32_t>>{{4, 0}, {7, 0}, {9, 0}},
+            "an unranked load did not keep the expert order");
     std::filesystem::remove(path);
   }
   return 0;
