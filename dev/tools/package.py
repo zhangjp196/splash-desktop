@@ -170,13 +170,78 @@ def stage_runtime(destination, version):
     )
 
 
+def _remove(path):
+    """Remove path whatever it is; a missing one stays missing."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def prune_runtime(destination):
+    """Remove what the runtime never reads, after pip has installed
+    requirements: the standalone distribution's development files (headers,
+    pkg-config, its config directory and the shared library its statically
+    linked interpreter does not open), pip itself (the runtime installs
+    nothing), Tk (the server has no window and imports no tkinter), the REPL,
+    documentation and demo modules, and every wheel's tests. The interpreter
+    and interpreter version come from the distribution rather than a constant,
+    so a newer standalone Python prunes the same tree.
+
+    Each path here is about 64 MB of the app, and the smoke imports that follow
+    run against what is left: a module the runtime does need fails the build
+    here, not at a user's first start. Requirements' own Pygments, rich and
+    typer stay: transformers and httpx declare them."""
+    python = destination / "python"
+    library = next(python.glob("lib/python3.*"), None)
+    if library is None:
+        return
+    version = library.name.removeprefix("python")
+    for relative in (
+        "include",
+        "share",
+        "lib/pkgconfig",
+        f"lib/python{version}/config-{version}-darwin",
+        f"lib/python{version}/ensurepip",
+        f"lib/python{version}/idlelib",
+        f"lib/python{version}/pydoc_data",
+        f"lib/python{version}/turtledemo",
+        f"lib/python{version}/tkinter",
+        f"lib/python{version}/_pyrepl",
+        f"lib/python{version}/site-packages/pip",
+        f"lib/libpython{version}.dylib",
+        # Tk's script and extension libraries, and the server's binding to
+        # them; `libtcl9tk9.0.dylib` is Tcl's and Tk's merged one.
+        "lib/tcl9",
+        "lib/tcl9.0",
+        "lib/tk9.0",
+        "lib/itcl4.3.8",
+        "lib/thread3.0.6",
+    ):
+        _remove(python / relative)
+    for pattern in (
+        "lib/libtcl9*.dylib",
+        "lib/libtk9*.dylib",
+        f"lib/python{version}/lib-dynload/_tkinter*.so",
+        f"lib/python{version}/site-packages/pip-*.dist-info",
+    ):
+        for path in python.glob(pattern):
+            _remove(path)
+    site_packages = python / f"lib/python{version}/site-packages"
+    for tests in sorted(
+        site_packages.rglob("tests"), key=lambda path: len(path.parts), reverse=True
+    ):
+        _remove(tests)
+
+
 def build_runtime(destination, version):
     """Build the complete runtime in destination, an empty directory: the
     files stage_runtime copies and the standalone Python with
-    install/requirements.txt, smoke-tested in place, and its bytecode. The
-    release archive and Splash.app (package_app.py) ship this tree as it is:
-    it holds no console script, and the runtime, which runs with
-    PYTHONDONTWRITEBYTECODE=1, writes nothing into it."""
+    install/requirements.txt, pruned of what it never reads, smoke-tested in
+    place, and its bytecode. The release archive and Splash.app
+    (package_app.py) ship this tree as it is: it holds no console script, and
+    the runtime, which runs with PYTHONDONTWRITEBYTECODE=1, writes nothing into
+    it."""
     distribution = python_distribution()
     stage_runtime(destination, version)
     with tarfile.open(distribution) as python:
@@ -196,6 +261,9 @@ def build_runtime(destination, version):
         ],
         check=True,
     )
+    # pip's work is done: drop it and the distribution's development files,
+    # Tk, and the wheels' tests before the smoke tests run over what remains.
+    prune_runtime(destination)
     # Exercise imports and the public entry point from the actual staged
     # runtime, not the developer's virtualenv or source PYTHONPATH, and, as
     # the runtime runs, without writing bytecode.

@@ -267,6 +267,57 @@ class PackageTests(unittest.TestCase):
             for command in smoke:
                 self.assertIn("-B", command)
 
+    def test_runtime_drops_development_files_and_every_wheels_tests(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary)
+            python = stage / "python"
+            library = "lib/python3.13"
+            kept = (
+                "bin/python3",
+                f"{library}/os.py",
+                f"{library}/lib-dynload/_ctypes.cpython-313-darwin.so",
+                f"{library}/site-packages/numpy/__init__.py",
+                f"{library}/site-packages/numpy/testing/__init__.py",
+                f"{library}/site-packages/pipcheck/__init__.py",
+            )
+            dropped = (
+                "include/python3.13/Python.h",
+                "share/man/man1/python3.1",
+                "lib/pkgconfig/python-3.13.pc",
+                f"{library}/config-3.13-darwin/Makefile",
+                f"{library}/ensurepip/__init__.py",
+                f"{library}/idlelib/idle.py",
+                f"{library}/pydoc_data/topics.py",
+                f"{library}/turtledemo/turtle.py",
+                f"{library}/tkinter/__init__.py",
+                f"{library}/_pyrepl/main.py",
+                f"{library}/lib-dynload/_tkinter.cpython-313-darwin.so",
+                "lib/libpython3.13.dylib",
+                "lib/tcl9.0/init.tcl",
+                "lib/tk9.0/tk.tcl",
+                "lib/libtcl9.0.dylib",
+                "lib/libtcl9tk9.0.dylib",
+                f"{library}/site-packages/pip/__init__.py",
+                f"{library}/site-packages/pip-26.2.1.dist-info/METADATA",
+                f"{library}/site-packages/numpy/tests/test_x.py",
+                f"{library}/site-packages/numpy/testing/tests/test_y.py",
+            )
+            for name in (*kept, *dropped):
+                path = python / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture")
+            package.prune_runtime(stage)
+            for name in kept:
+                self.assertTrue((python / name).is_file(), name)
+            for name in dropped:
+                self.assertFalse((python / name).exists(), name)
+            # A stage holding no Python (an archive that names none) is left
+            # alone rather than guessed at.
+            empty = stage / "empty"
+            empty.mkdir()
+            package.prune_runtime(empty)
+            self.assertEqual(list(empty.iterdir()), [])
+
     def test_every_installer_and_server_module_and_the_suggested_models_ship(self):
         # The packaged launcher, installer and server import these by module
         # name, some only on the path that needs them, and the app and shell

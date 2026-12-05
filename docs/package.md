@@ -40,7 +40,11 @@ bottle on a supported Mac without developer tools; building from the source tree
 is not an installation check.
 
 The runtime package allowlists engine, Python, server and launcher files; tests,
-benchmarks and developer documents are excluded. It ships its modules'
+benchmarks and developer documents are excluded. The standalone Python it
+stages is pruned of what the runtime never reads — its development files, pip,
+Tk and every wheel's tests (`prune_runtime` in `dev/tools/package.py`) — and the
+smoke imports run after that removal, so a path the runtime does need fails the
+build rather than a launch. It ships its modules'
 bytecode, compiled at the build, as the runtime writes none and each process
 would otherwise compile what it imports (a one-shot `splash --version` starts
 in 47 ms instead of 170, the server's imports take 0.53 s instead of 1.14); it

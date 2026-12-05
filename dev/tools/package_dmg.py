@@ -311,9 +311,17 @@ def create_dmg(app: Path, version: str, destination: Path) -> Path:
     dmg = destination / f"Splash-Desktop-{version}.dmg"
     dmg.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="splash-dmg-") as temporary:
-        stage = Path(temporary)
+        stage = Path(temporary) / "stage"
+        stage.mkdir()
         shutil.copytree(app, stage / app.name, symlinks=True)
         (stage / "Applications").symlink_to("/Applications")
+        # A read/write master first, then the compressed image from it.
+        # Creating the compressed image from the folder in one step leaves the
+        # volume's free space in the file (the 2.0.1 image spent 77 MB of its
+        # 226 MB on it), and converting the master encodes only what the
+        # volume holds. LZFSE (ULFO) compresses this runtime better than zlib
+        # (UDZO): 226 MB became 114 MB, where a fresh UDZO stayed at 149 MB.
+        master = Path(temporary) / "master.dmg"
         run(
             [
                 "hdiutil",
@@ -321,11 +329,23 @@ def create_dmg(app: Path, version: str, destination: Path) -> Path:
                 "-volname",
                 f"{APP_NAME} {version}",
                 "-srcfolder",
-                stage,
+                str(stage),
                 "-ov",
                 "-format",
-                "UDZO",
-                dmg,
+                "UDRW",
+                str(master),
+            ]
+        )
+        run(
+            [
+                "hdiutil",
+                "convert",
+                str(master),
+                "-ov",
+                "-format",
+                "ULFO",
+                "-o",
+                str(dmg),
             ]
         )
     digest = hashlib.sha256()
