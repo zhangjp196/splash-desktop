@@ -5,7 +5,7 @@ import SwiftUI
 struct OverviewPane: View {
     @EnvironmentObject private var model: AppModel
     let selection: Binding<RootView.Section>
-    @State private var showDetails = false
+    @State private var showDetails = true
 
     private var live: LiveStatus { model.live }
     private var available: Bool { live.updated }
@@ -30,18 +30,11 @@ struct OverviewPane: View {
                 masthead
                 engineCard
                 if available {
-                    summaryBoard
-                    if model.phase == .starting || !live.activeRequests.isEmpty {
-                        requestSection
-                    }
                     DisclosureGroup(L10n.string("overview.details"), isExpanded: $showDetails) {
                         VStack(alignment: .leading, spacing: 18) {
-                            statusBoard
-                            if model.phase != .starting && live.activeRequests.isEmpty {
-                                requestSection
-                            }
-                            throughputBand
-                            resourceBand
+                            statusCard
+                            throughputCard
+                            resourcesCard
                         }
                         .padding(.top, 12)
                     }
@@ -118,6 +111,34 @@ struct OverviewPane: View {
     // MARK: - Engine identity
 
     private var engineCard: some View {
+        VStack(spacing: 0) {
+            engineHeader
+                .padding(18)
+            if available {
+                boardDivider
+                summaryRow
+            }
+        }
+        .background {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(SplashPalette.surfaceRaised)
+                .overlay(alignment: .leading) {
+                    LinearGradient(
+                        colors: [SplashPalette.mint.opacity(0.10), .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(SplashPalette.border.opacity(0.8), lineWidth: 0.8)
+        }
+        .shadow(color: .black.opacity(0.06), radius: 10, y: 4)
+    }
+
+    private var engineHeader: some View {
         HStack(alignment: .center, spacing: 15) {
             ZStack {
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
@@ -217,24 +238,6 @@ struct OverviewPane: View {
                 .help(L10n.string("overview.view_models"))
             }
         }
-        .padding(18)
-        .background {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(SplashPalette.surfaceRaised)
-                .overlay(alignment: .leading) {
-                    LinearGradient(
-                        colors: [SplashPalette.mint.opacity(0.10), .clear],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                }
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(SplashPalette.border.opacity(0.8), lineWidth: 0.8)
-        }
-        .shadow(color: .black.opacity(0.06), radius: 10, y: 4)
     }
 
     private func engineMeta(_ title: String, _ value: String) -> some View {
@@ -252,9 +255,10 @@ struct OverviewPane: View {
 
     // MARK: - Status matrix
 
-    private var summaryBoard: some View {
+    private var summaryRow: some View {
         let readings = [
             throughputGroup.readings[0],
+            throughputGroup.readings[1],
             requestGroup.readings[0],
             resourceGroup.readings[0],
             thermalGroup.readings[0],
@@ -264,7 +268,7 @@ struct OverviewPane: View {
                 if live.statusStale || (model.statusUpdatedAt.map { timeline.date.timeIntervalSince($0) > 3 } ?? false) {
                     Pill(text: L10n.string("overview.stale"), tint: SplashPalette.amber)
                         .padding(.horizontal, 14)
-                        .padding(.top, 12)
+                        .padding(.top, 10)
                 }
             }
             StatusGroupView(group: StatusGroupData(
@@ -275,44 +279,54 @@ struct OverviewPane: View {
                 readings: readings
             ))
         }
-        .glassPanel(radius: 18)
+        .padding(.bottom, 6)
     }
 
-    private var statusBoard: some View {
+    private var statusCard: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                SectionLabel(
-                    title: L10n.string("overview.status"),
-                    systemImage: "gauge.with.dots.needle.50percent",
-                    tint: SplashPalette.mint
-                )
-                Spacer(minLength: 6)
-                TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                    let stale = live.statusStale
-                        || (model.statusUpdatedAt.map { timeline.date.timeIntervalSince($0) > 3 } ?? false)
-                    HStack(spacing: 8) {
-                        Pill(
-                            text: L10n.string(stale ? "overview.stale" : "overview.live"),
-                            tint: stale ? SplashPalette.amber : SplashPalette.mint
-                        )
-                        Text(L10n.string("overview.refresh"))
-                            .font(.system(size: 9))
-                            .foregroundStyle(SplashPalette.faint)
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-
+            statusHeader
             boardDivider
-
-            ForEach(statusGroups.indices, id: \.self) { index in
-                if index > 0 { boardDivider }
-                StatusGroupView(group: statusGroups[index])
+            statusMatrix
+            if model.phase == .starting || live.requestActiveCount != nil {
+                boardDivider
+                requestBody
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassPanel(radius: 18)
+    }
+
+    private var statusHeader: some View {
+        HStack(spacing: 10) {
+            SectionLabel(
+                title: L10n.string("overview.status"),
+                systemImage: "gauge.with.dots.needle.50percent",
+                tint: SplashPalette.mint
+            )
+            Spacer(minLength: 6)
+            TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                let stale = live.statusStale
+                    || (model.statusUpdatedAt.map { timeline.date.timeIntervalSince($0) > 3 } ?? false)
+                HStack(spacing: 8) {
+                    Pill(
+                        text: L10n.string(stale ? "overview.stale" : "overview.live"),
+                        tint: stale ? SplashPalette.amber : SplashPalette.mint
+                    )
+                    Text(L10n.string("overview.refresh"))
+                        .font(.system(size: 9))
+                        .foregroundStyle(SplashPalette.faint)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private var statusMatrix: some View {
+        ForEach(statusGroups.indices, id: \.self) { index in
+            if index > 0 { boardDivider }
+            StatusGroupView(group: statusGroups[index])
+        }
     }
 
     private var boardDivider: some View {
@@ -579,46 +593,55 @@ struct OverviewPane: View {
 
     // MARK: - Requests
 
-    @ViewBuilder private var requestSection: some View {
+    @ViewBuilder private var requestBody: some View {
         VStack(alignment: .leading, spacing: 12) {
             if model.phase == .starting {
-                LoadingProgressPanel(progress: model.loadingProgress)
+                LoadingProgressPanel(progress: model.loadingProgress, embedded: true)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 12)
             }
             if let count = live.requestActiveCount {
                 RequestProgressPanel(
                     active: live.activeRequests,
                     recent: live.recentRequests,
                     activeCount: count,
-                    activeLimit: live.requestActiveLimit ?? 0
+                    activeLimit: live.requestActiveLimit ?? 0,
+                    embedded: true
                 )
+                .padding(.horizontal, 12)
+                .padding(.top, 12)
             }
         }
+        .padding(.bottom, 12)
     }
 
     // MARK: - Throughput and activity
 
-    private var throughputBand: some View {
+    private var throughputCard: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 14) {
+            HStack(alignment: .top, spacing: 0) {
                 rateChart
-                activityPanel
+                columnDivider
+                activityBody
                     .frame(width: 280)
             }
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 0) {
                 rateChart
-                activityPanel
+                boardDivider
+                activityBody
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .glassPanel(radius: 18, tint: SplashPalette.mint, raised: true)
     }
 
     private var rateChart: some View {
-        RateChartPanel(decode: model.decodeHistory, prefill: model.prefillHistory)
+        RateChartPanel(decode: model.decodeHistory, prefill: model.prefillHistory, embedded: true)
             .equatable()
             .frame(minWidth: 360, minHeight: 218)
     }
 
-    private var activityPanel: some View {
+    private var activityBody: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 SectionLabel(
@@ -672,37 +695,46 @@ struct OverviewPane: View {
         }
         .padding(15)
         .frame(maxWidth: .infinity, minHeight: 218, alignment: .topLeading)
-        .glassPanel(radius: 16, tint: SplashPalette.violet)
     }
 
     // MARK: - Memory and clients
 
-    private var resourceBand: some View {
+    private var resourcesCard: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 14) {
+            HStack(alignment: .top, spacing: 0) {
                 memoryPanel
                     .frame(minWidth: 370, minHeight: 210)
+                columnDivider
                 clientsPanel
                     .frame(width: 270)
             }
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 0) {
                 memoryPanel
+                boardDivider
                 clientsPanel
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .glassPanel(radius: 18)
     }
 
     private var memoryPanel: some View {
-        MemoryPanel(live: live, history: model.memoryHistory)
+        MemoryPanel(live: live, history: model.memoryHistory, embedded: true)
             .equatable()
     }
 
     private var clientsPanel: some View {
-        ClientsPanel(clients: model.connectedClients) {
+        ClientsPanel(clients: model.connectedClients, embedded: true) {
             model.refreshConnectedClients()
         }
         .equatable()
+    }
+
+    private var columnDivider: some View {
+        Rectangle()
+            .fill(SplashPalette.hairline.opacity(0.55))
+            .frame(width: 0.6)
+            .frame(maxHeight: .infinity)
     }
 
     // MARK: - Waiting

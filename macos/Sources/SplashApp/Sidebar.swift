@@ -180,6 +180,36 @@ private struct ServerControls: View {
                 Spacer(minLength: 4)
             }
 
+            Text(modelName)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(SplashPalette.sidebarText)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            if model.phase == .ready && model.live.updated {
+                HStack(spacing: 0) {
+                    rateCell(
+                        L10n.string("sidebar.input_speed"),
+                        model.live.prefillTokensPerSecond,
+                        SplashPalette.cyan
+                    )
+                    Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1, height: 26)
+                    rateCell(
+                        L10n.string("sidebar.output_speed"),
+                        model.live.decodeTokensPerSecond,
+                        SplashPalette.blue
+                    )
+                }
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                Text(L10n.format("sidebar.activity", activeCount, model.live.pending, memoryText))
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(SplashPalette.sidebarMuted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+
             if model.isRunning {
                 Button(role: .destructive) {
                     model.stop()
@@ -237,6 +267,44 @@ private struct ServerControls: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
         .animation(.easeOut(duration: 0.2), value: model.phase)
+    }
+
+    private var modelName: String {
+        model.runningConfig?.displayName
+            ?? model.activeConfig?.displayName
+            ?? model.live.modelID
+            ?? L10n.string("models.none")
+    }
+
+    private var activeCount: Int {
+        model.live.requestActiveCount ?? model.live.activeRequests.count
+    }
+
+    private var memoryText: String {
+        let limit = model.live.configuredMemoryLimitBytes ?? model.live.governorLimitBytes
+        return "\(bytes(model.live.physicalBytes)) / \(bytes(limit))"
+    }
+
+    private func bytes(_ value: UInt64?) -> String {
+        guard let value else { return "—" }
+        return ByteCountFormatter.string(fromByteCount: Int64(value), countStyle: .memory)
+    }
+
+    private func rateCell(_ title: String, _ value: Double?, _ tint: Color) -> some View {
+        VStack(spacing: 1) {
+            Text(title)
+                .font(.system(size: 8.5, weight: .semibold))
+                .tracking(0.1)
+                .foregroundStyle(SplashPalette.sidebarMuted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Text(value.map { String(format: "%.1f", $0) } ?? "—")
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private func powerLabel(_ title: String, systemImage: String, colors: [Color]) -> some View {

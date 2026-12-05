@@ -8,6 +8,7 @@ private func progressText(_ english: String, _ chinese: String) -> String {
 /// Progress comes from the loader's actual messages, not an estimated timer.
 struct LoadingProgressPanel: View {
     let progress: ModelLoadingProgress?
+    var embedded = false
 
     private var title: String {
         guard let progress else { return progressText("Starting model", "正在启动模型") }
@@ -45,7 +46,7 @@ struct LoadingProgressPanel: View {
             }
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .glassPanel(radius: 14)
+        .panelChrome(embedded: embedded, radius: 14)
     }
 }
 
@@ -56,6 +57,7 @@ struct RequestProgressPanel: View {
     let recent: [RequestProgress]
     let activeCount: Int
     let activeLimit: Int
+    var embedded = false
     @State private var showAllRecent = false
 
     private func statusTitle(_ status: String) -> String {
@@ -109,7 +111,7 @@ struct RequestProgressPanel: View {
             }
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .glassPanel(radius: 14)
+        .panelChrome(embedded: embedded, radius: 14)
     }
 
     private func requestRow(_ request: RequestProgress, active: Bool) -> some View {

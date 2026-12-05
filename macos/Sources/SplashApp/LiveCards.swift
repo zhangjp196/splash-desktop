@@ -1,6 +1,28 @@
 import AppKit
 import SwiftUI
 
+/// A live card's own glass, or none where a parent panel draws one around it.
+private struct PanelChrome: ViewModifier {
+    let embedded: Bool
+    let radius: CGFloat
+    let tint: Color?
+    let raised: Bool
+
+    func body(content: Content) -> some View {
+        if embedded {
+            content
+        } else {
+            content.glassPanel(radius: radius, tint: tint, raised: raised)
+        }
+    }
+}
+
+extension View {
+    func panelChrome(embedded: Bool, radius: CGFloat = Theme.cardRadius, tint: Color? = nil, raised: Bool = false) -> some View {
+        modifier(PanelChrome(embedded: embedded, radius: radius, tint: tint, raised: raised))
+    }
+}
+
 /// The colour each stage wears wherever it appears: amber while requests wait,
 /// cyan while prompts are read, mint while tokens stream, and a quiet slate at
 /// rest.
@@ -66,6 +88,11 @@ struct LiveStageBadge: View {
 struct MemoryPanel: View, Equatable {
     let live: LiveStatus
     let history: [Double]
+    var embedded = false
+
+    static func == (lhs: MemoryPanel, rhs: MemoryPanel) -> Bool {
+        lhs.live == rhs.live && lhs.history == rhs.history && lhs.embedded == rhs.embedded
+    }
 
     var body: some View {
         let limit = live.configuredMemoryLimitBytes ?? live.governorLimitBytes
@@ -123,7 +150,7 @@ struct MemoryPanel: View, Equatable {
         }
         .padding(17)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .glassPanel(tint: tint, raised: true)
+        .panelChrome(embedded: embedded, tint: tint, raised: true)
     }
 
     /// The weights' idle state, so the overview shows a released or
@@ -158,6 +185,7 @@ struct MemoryPanel: View, Equatable {
 /// calling the same refresh and carries nothing to compare.
 struct ClientsPanel: View, Equatable {
     let clients: [ConnectedClient]
+    var embedded = false
     let onRefresh: () -> Void
 
     static func == (lhs: ClientsPanel, rhs: ClientsPanel) -> Bool {
@@ -220,7 +248,7 @@ struct ClientsPanel: View, Equatable {
             }
         }
         .padding(15)
-        .glassPanel(tint: SplashPalette.blue)
+        .panelChrome(embedded: embedded, tint: SplashPalette.blue)
     }
 
     private func chip(_ client: ConnectedClient) -> some View {
@@ -321,6 +349,7 @@ struct ClientsPanel: View, Equatable {
 struct RateChartPanel: View, Equatable {
     let decode: [Double]
     let prefill: [Double]
+    var embedded = false
 
     @State private var hover: Hover?
 
@@ -331,7 +360,7 @@ struct RateChartPanel: View, Equatable {
     /// Equality over the series alone: the hover pin is the pointer's own
     /// state and must not keep a redraw from being skipped.
     static func == (lhs: RateChartPanel, rhs: RateChartPanel) -> Bool {
-        lhs.decode == rhs.decode && lhs.prefill == rhs.prefill
+        lhs.decode == rhs.decode && lhs.prefill == rhs.prefill && lhs.embedded == rhs.embedded
     }
 
     private var count: Int { max(decode.count, prefill.count) }
@@ -386,7 +415,7 @@ struct RateChartPanel: View, Equatable {
         }
         .padding(17)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .glassPanel(tint: SplashPalette.mint, raised: true)
+        .panelChrome(embedded: embedded, tint: SplashPalette.mint, raised: true)
     }
 
     private func legend(_ title: String, _ tint: Color, _ value: Double?) -> some View {

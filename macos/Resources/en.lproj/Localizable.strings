@@ -455,6 +455,7 @@
 "sidebar.offline" = "Server offline";
 "sidebar.working" = "Working…";
 "sidebar.context" = "%@ ctx";
+"sidebar.activity" = "Active %d · Queued %d · %@ memory";
 
 "live.eyebrow" = "Engine telemetry";
 "live.updated" = "updated";

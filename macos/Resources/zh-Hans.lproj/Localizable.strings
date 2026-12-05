@@ -454,6 +454,7 @@
 "sidebar.offline" = "服务器已停止";
 "sidebar.working" = "处理中…";
 "sidebar.context" = "%@ 上下文";
+"sidebar.activity" = "进行 %d · 排队 %d · 内存 %@";
 
 "live.eyebrow" = "引擎遥测";
 "live.updated" = "更新于";
