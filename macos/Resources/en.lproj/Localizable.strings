@@ -342,6 +342,14 @@
 "thermal.smart.two" = "Smart 2";
 "thermal.smart.two.caption" = "Performance first";
 "thermal.smart.target" = "Target duty %d%%";
+"overview.trend.temperature" = "Temperature · 60 s";
+"overview.trend.fans" = "Fans · 60 s";
+"thermal.curve.title" = "Smart curve";
+"thermal.curve.onset" = "Starts at %d°C";
+"thermal.curve.ceiling" = "Ceiling %d%%";
+"thermal.curve.current" = "Now %d°C → %d%%";
+"thermal.curve.none" = "Sensors unavailable";
+"thermal.curve.caption" = "Prefill duty follows the curve as the Mac heats; the fans and macOS pressure can lower it further.";
 "thermal.reason.cool" = "Temperature and fans are steady";
 "thermal.reason.temperature" = "Temperature rising; reducing load";
 "thermal.reason.fans" = "Fan speed rising; reducing load";

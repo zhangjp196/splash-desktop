@@ -111,6 +111,14 @@ final class AppModel: ObservableObject {
         get { liveEngine.memoryHistory }
         set { liveEngine.memoryHistory = newValue }
     }
+    var temperatureHistory: [Double] {
+        get { liveEngine.temperatureHistory }
+        set { liveEngine.temperatureHistory = newValue }
+    }
+    var fanHistory: [Double] {
+        get { liveEngine.fanHistory }
+        set { liveEngine.fanHistory = newValue }
+    }
     var recentEvents: [RequestEvent] {
         get { liveEngine.recentEvents }
         set { liveEngine.recentEvents = newValue }
@@ -490,30 +498,16 @@ final class AppModel: ObservableObject {
     }
 
     /// The smart target combines each fan's own usable RPM range, the hottest
-    /// sensor and macOS thermal pressure. Missing telemetry is treated as
-    /// unknown heat rather than proof that the Mac is cool.
+    /// sensor and macOS thermal pressure through ThermalCurve. Missing
+    /// telemetry is treated as unknown heat rather than proof that the Mac is
+    /// cool.
     func smartDuty() -> Double {
-        let live = self.live
-        let mode = thermalRung
-        let fanShare = fanUtilization(live)
-        let fanHead = fanShare.map {
-            min(1, max(0, ($0 - mode.fanShare) / max(0.01, 1 - mode.fanShare)))
-        }
-        let heatHead = TemperatureGroup.hottest(live.temperatures).map {
-            min(1, max(0, ($0.celsius - 65) / 25))
-        }
-        let sensorSignals = [fanHead, heatHead].compactMap { $0 }
-        if sensorSignals.isEmpty {
-            if live.thermalState == .critical { return mode.floor }
-            if live.thermalState == .serious {
-                let duty = mode.ceiling - (mode.ceiling - mode.floor) * 0.60
-                return max(mode.floor, duty)
-            }
-            return min(mode.ceiling, 55)
-        }
-        let backoff = max(sensorSignals.max() ?? 0, live.thermalState?.severity ?? 0)
-        let duty = mode.ceiling - (mode.ceiling - mode.floor) * backoff
-        return min(100, max(10, duty))
+        ThermalCurve.duty(
+            rung: thermalRung,
+            fanUtilization: fanUtilization(live),
+            hottest: TemperatureGroup.hottest(live.temperatures)?.celsius,
+            pressure: live.thermalState
+        )
     }
 
     /// Changes the running engine's duty to what the smart mode asks for now.
@@ -899,6 +893,8 @@ final class AppModel: ObservableObject {
         prefillHistory = []
         acceptanceHistory = []
         memoryHistory = []
+        temperatureHistory = []
+        fanHistory = []
         recentEvents = []
         connectedClients = []
         liveEngine.clientTick = 0

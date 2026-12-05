@@ -43,15 +43,15 @@ enum ThermalRung: String, CaseIterable, Identifiable {
 
     var fanShare: Double {
         switch self {
-        case .smartOne: return 0.45
-        case .smartTwo: return 0.70
+        case .smartOne: return 0.40
+        case .smartTwo: return 0.65
         case .auto: return 1
         }
     }
 
     var ceiling: Double {
         switch self {
-        case .smartOne: return 72
+        case .smartOne: return 70
         case .smartTwo: return 92
         case .auto: return 100
         }
@@ -92,6 +92,15 @@ struct ThermalSettingsSection: View {
                 .padding(.bottom, 10)
 
             ThermalRungPicker(selected: marked) { model.setThermalRung($0) }
+
+            if model.thermalRung.isSmart {
+                ThermalStrategyCurve(
+                    rung: model.thermalRung,
+                    live: model.live,
+                    target: model.smartDuty()
+                )
+                .padding(.top, 10)
+            }
 
             rowDivider
             statusStrip
@@ -228,6 +237,119 @@ struct ThermalSettingsSection: View {
         case .serious: return "thermometer.high"
         case .critical: return "exclamationmark.triangle.fill"
         case nil: return "waveform.path"
+        }
+    }
+}
+
+/// The selected smart rung's temperature curve, with the live reading and the
+/// duty it puts the target at. The fans and macOS pressure can move the target
+/// further, so the dot can sit below the curve.
+private struct ThermalStrategyCurve: View {
+    let rung: ThermalRung
+    let live: LiveStatus
+    let target: Double
+
+    private static let lowCelsius = 40.0
+    private static let highCelsius = 95.0
+
+    private var hottest: Double? { TemperatureGroup.hottest(live.temperatures)?.celsius }
+    private var clampedTemperature: Double? {
+        hottest.map { min(Self.highCelsius, max(Self.lowCelsius, $0)) }
+    }
+    private var currentText: String {
+        guard let hottest else { return L10n.string("thermal.curve.none") }
+        return L10n.format(
+            "thermal.curve.current",
+            Int(hottest.rounded()),
+            Int(target.rounded())
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: "chart.xyaxis.line")
+                    .font(.system(size: 9, weight: .bold))
+                Text(L10n.string("thermal.curve.title"))
+                    .font(.system(size: 10, weight: .semibold))
+                Spacer(minLength: 4)
+                Text(currentText)
+                    .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(rung.tint)
+            }
+            .foregroundStyle(SplashPalette.muted)
+
+            GeometryReader { proxy in
+                let size = proxy.size
+                ZStack(alignment: .topLeading) {
+                    Path { path in
+                        let steps = 55
+                        for step in 0...steps {
+                            let celsius = Self.lowCelsius
+                                + (Self.highCelsius - Self.lowCelsius)
+                                * Double(step) / Double(steps)
+                            let duty = ThermalCurve.temperatureCurve(
+                                rung: rung,
+                                celsius: celsius
+                            )
+                            let point = CGPoint(
+                                x: size.width * CGFloat(
+                                    (celsius - Self.lowCelsius)
+                                        / (Self.highCelsius - Self.lowCelsius)
+                                ),
+                                y: size.height * CGFloat(1 - (duty - 10) / 90)
+                            )
+                            if step == 0 {
+                                path.move(to: point)
+                            } else {
+                                path.addLine(to: point)
+                            }
+                        }
+                    }
+                    .stroke(
+                        rung.tint.opacity(0.9),
+                        style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round)
+                    )
+
+                    if let celsius = clampedTemperature {
+                        Circle()
+                            .fill(rung.tint)
+                            .frame(width: 5, height: 5)
+                            .position(
+                                x: size.width * CGFloat(
+                                    (celsius - Self.lowCelsius)
+                                        / (Self.highCelsius - Self.lowCelsius)
+                                ),
+                                y: size.height
+                                    * CGFloat(1 - (min(100, max(10, target)) - 10) / 90)
+                            )
+                    }
+                }
+            }
+            .frame(height: 46)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                SplashPalette.surface.opacity(0.28),
+                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(SplashPalette.border.opacity(0.28), lineWidth: 0.6)
+            )
+
+            HStack(spacing: 4) {
+                Text(L10n.format("thermal.curve.onset", Int(ThermalCurve.onsetCelsius)))
+                Spacer(minLength: 4)
+                Text(L10n.format("thermal.curve.ceiling", Int(rung.ceiling)))
+            }
+            .font(.system(size: 9))
+            .foregroundStyle(SplashPalette.faint)
+
+            Text(L10n.string("thermal.curve.caption"))
+                .font(.system(size: 9))
+                .foregroundStyle(SplashPalette.faint)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

@@ -99,6 +99,8 @@ final class LiveEngine: ObservableObject {
     @Published var prefillHistory: [Double] = []
     @Published var acceptanceHistory: [Double] = []
     @Published var memoryHistory: [Double] = []
+    @Published var temperatureHistory: [Double] = []
+    @Published var fanHistory: [Double] = []
     /// The last few completed, failed and cancelled requests, newest last.
     @Published var recentEvents: [RequestEvent] = []
     /// Processes with an established connection to the inference port, scanned
@@ -524,6 +526,12 @@ final class LiveEngine: ObservableObject {
         }
         record((status.draftAcceptanceRate ?? 0) * 100, in: \.acceptanceHistory)
         record(memoryFraction(status), in: \.memoryHistory)
+        if let hottest = TemperatureGroup.hottest(status.temperatures)?.celsius {
+            record(hottest, in: \.temperatureHistory)
+        }
+        if let fan = status.fanSpeeds.max() {
+            record(Double(fan), in: \.fanHistory)
+        }
         recordEvents(from: previous, to: status)
         live = status
         // The smart mode is the app's own pacer: each poll it reads the fans
@@ -532,15 +540,14 @@ final class LiveEngine: ObservableObject {
         // louder. A push only when the reading has moved the duty, so the
         // engine is not asked to change a duty it already holds.
         if app.thermalRung.isSmart, app.phase == .ready {
-            let target = app.smartDuty()
-            let duty: Double
-            if let last = app.lastSmartDuty, target > last {
-                duty = min(target, last + 6)
-            } else {
-                duty = target
+            var duty = app.smartDuty()
+            if let last = app.lastSmartDuty, duty > last {
+                duty = min(duty, last + 6)
             }
-            if let last = app.lastSmartDuty, abs(last - duty) < 1.0 {
-                return
+            if let last = app.lastSmartDuty {
+                guard let pushed = ThermalCurve.pushTarget(duty, from: last),
+                      abs(pushed - last) >= 1.0 else { return }
+                duty = pushed
             }
             app.lastSmartDuty = duty
             Task { @MainActor [weak app] in

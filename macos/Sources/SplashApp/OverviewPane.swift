@@ -531,6 +531,25 @@ struct OverviewPane: View {
                 live.pacedWaits ?? 0
             )
         }()
+        var series: [StatusGroupSeries] = []
+        if !model.temperatureHistory.isEmpty {
+            series.append(StatusGroupSeries(
+                id: "temperature-trend",
+                label: L10n.string("overview.trend.temperature"),
+                values: model.temperatureHistory,
+                range: 30...100,
+                tint: SplashPalette.amber
+            ))
+        }
+        if live.fansAvailable, let peak = model.fanHistory.max(), peak > 0 {
+            series.append(StatusGroupSeries(
+                id: "fan-trend",
+                label: L10n.string("overview.trend.fans"),
+                values: model.fanHistory,
+                range: 0...max(6000, peak * 1.1),
+                tint: SplashPalette.cyan
+            ))
+        }
         return StatusGroupData(
             id: "thermal",
             title: L10n.string("overview.group.thermal"),
@@ -573,7 +592,8 @@ struct OverviewPane: View {
                     tint: SplashPalette.amber,
                     progress: live.dutyPercent.map { $0 / 100 }
                 ),
-            ]
+            ],
+            series: series
         )
     }
 
@@ -789,6 +809,17 @@ private struct StatusGroupData: Identifiable {
     let systemImage: String
     let tint: Color
     let readings: [StatusReading]
+    var series: [StatusGroupSeries] = []
+}
+
+/// One minute of a thermal reading, drawn under the group's cells. The range
+/// is per series: a temperature axis and a fan-RPM axis do not share a scale.
+private struct StatusGroupSeries: Identifiable {
+    let id: String
+    let label: String
+    let values: [Double]
+    let range: ClosedRange<Double>
+    let tint: Color
 }
 
 private struct StatusReading: Identifiable {
@@ -806,28 +837,102 @@ private struct StatusGroupView: View {
     let group: StatusGroupData
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(spacing: 4) {
-                Image(systemName: group.systemImage)
-                    .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(group.tint)
-                Text(group.title)
-                    .font(.system(size: 9, weight: .bold))
-                    .tracking(0.6)
-                    .foregroundStyle(SplashPalette.muted)
-                    .lineLimit(1)
-            }
-            .frame(width: 52, alignment: .leading)
-            .padding(.top, 10)
-
-            HStack(alignment: .top, spacing: 7) {
-                ForEach(group.readings) { reading in
-                    StatusCell(reading: reading)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(spacing: 4) {
+                    Image(systemName: group.systemImage)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(group.tint)
+                    Text(group.title)
+                        .font(.system(size: 9, weight: .bold))
+                        .tracking(0.6)
+                        .foregroundStyle(SplashPalette.muted)
+                        .lineLimit(1)
                 }
+                .frame(width: 52, alignment: .leading)
+                .padding(.top, 10)
+
+                HStack(alignment: .top, spacing: 7) {
+                    ForEach(group.readings) { reading in
+                        StatusCell(reading: reading)
+                    }
+                }
+            }
+
+            if !group.series.isEmpty {
+                HStack(spacing: 12) {
+                    ForEach(group.series) { series in
+                        StatusSpark(series: series)
+                    }
+                }
+                .padding(.leading, 64)
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
+    }
+}
+
+/// The one-minute thermal history under the cells: a label, the newest value
+/// and the curve itself.
+private struct StatusSpark: View {
+    let series: StatusGroupSeries
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                Text(series.label)
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(SplashPalette.faint)
+                Spacer(minLength: 3)
+                Text(series.values.last.map { String(format: "%.0f", $0) } ?? "—")
+                    .font(.system(size: 8.5, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(series.tint)
+            }
+            StatusSparkline(values: series.values, range: series.range, tint: series.tint)
+                .frame(height: 20)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct StatusSparkline: View {
+    let values: [Double]
+    let range: ClosedRange<Double>
+    let tint: Color
+
+    var body: some View {
+        GeometryReader { proxy in
+            let points = points(in: proxy.size)
+            Path { path in
+                guard let first = points.first else { return }
+                path.move(to: first)
+                for point in points.dropFirst() {
+                    path.addLine(to: point)
+                }
+            }
+            .stroke(
+                tint.opacity(0.85),
+                style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round)
+            )
+        }
+    }
+
+    private func points(in size: CGSize) -> [CGPoint] {
+        let span = max(0.001, range.upperBound - range.lowerBound)
+        if values.count == 1, let only = values.first {
+            let y = y(only, in: size, span: span)
+            return [CGPoint(x: 0, y: y), CGPoint(x: size.width, y: y)]
+        }
+        let step = size.width / CGFloat(max(1, values.count - 1))
+        return values.enumerated().map { index, value in
+            CGPoint(x: CGFloat(index) * step, y: y(value, in: size, span: span))
+        }
+    }
+
+    private func y(_ value: Double, in size: CGSize, span: Double) -> CGFloat {
+        let fraction = min(1, max(0, (value - range.lowerBound) / span))
+        return size.height * CGFloat(1 - fraction)
     }
 }
 

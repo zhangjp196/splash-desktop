@@ -125,6 +125,20 @@ enum SelfCheck {
             model.decodeHistory = (0..<60).map { 30 + sin(Double($0) / 5) * 12 }
             model.prefillHistory = (0..<60).map { 280 + cos(Double($0) / 7) * 80 }
             model.acceptanceHistory = (0..<60).map { 68 + sin(Double($0) / 9) * 8 }
+            model.temperatureHistory = (0..<60).map { 61 + sin(Double($0) / 6) * 9 }
+            model.fanHistory = (0..<60).map { 2300 + cos(Double($0) / 5) * 900 }
+            // Render the thermal page against live readings and a smart rung,
+            // so the strategy curve and its marker are part of the check.
+            model.thermalRung = .smartOne
+            write(
+                ZStack {
+                    SplashPalette.canvas.ignoresSafeArea()
+                    GlobalSettingsPane(section: .thermal).environmentObject(model)
+                },
+                width: 1200,
+                height: 900,
+                "global-thermal"
+            )
             write(OverviewPane(selection: .constant(.overview)).environmentObject(model),
                   width: 1200, height: 1500, "overview")
             write(OverviewPane(selection: .constant(.overview)).environmentObject(model),

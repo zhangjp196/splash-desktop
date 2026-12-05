@@ -342,6 +342,14 @@
 "thermal.smart.two" = "智能 2 档";
 "thermal.smart.two.caption" = "性能优先";
 "thermal.smart.target" = "目标占时 %d%%";
+"overview.trend.temperature" = "温度 · 60 秒";
+"overview.trend.fans" = "风扇 · 60 秒";
+"thermal.curve.title" = "智能曲线";
+"thermal.curve.onset" = "%d°C 开始降速";
+"thermal.curve.ceiling" = "上限 %d%%";
+"thermal.curve.current" = "当前 %d°C → %d%%";
+"thermal.curve.none" = "传感器不可用";
+"thermal.curve.caption" = "温度升高时预填充占空比沿曲线下降；风扇与 macOS 热压会进一步降低。";
 "thermal.reason.cool" = "温度与风扇状态平稳";
 "thermal.reason.temperature" = "温度升高，正在降低负载";
 "thermal.reason.fans" = "风扇转速升高，正在降低负载";
