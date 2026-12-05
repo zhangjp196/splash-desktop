@@ -64,6 +64,10 @@ static_assert(SPLASH_ATTENTION_TILE_PARTS(3u) == 1, "a group of three runs whole
                             page_table5, page_table6, page_table7),                                          \
         tree, layout, params, reductions, maxima, group, thread_index, lane, simd_group);                    \
   }
+RELATIVE_ATTENTION_PREPARE(relative_attention_q4_prepare, 24, 8, 128, false, SplashKvInt4)
+RELATIVE_ATTENTION_PREPARE(relative_attention_k8v4_prepare, 24, 8, 128, false, SplashKvK8V4)
+RELATIVE_ATTENTION_PREPARE(relative_attention_q4_prepare_scaled, 24, 8, 128, true, SplashKvInt4)
+RELATIVE_ATTENTION_PREPARE(relative_attention_k8v4_prepare_scaled, 24, 8, 128, true, SplashKvK8V4)
 RELATIVE_ATTENTION_PREPARE(relative_attention_q8_prepare, 24, 8, 128, false, int8_t)
 RELATIVE_ATTENTION_PREPARE(relative_attention_bf16_prepare, 24, 8, 128, false, bfloat)
 RELATIVE_ATTENTION_PREPARE(relative_attention_q8_prepare_scaled, 24, 8, 128, true, int8_t)
@@ -81,7 +85,7 @@ inline void relative_attention_split_phase(
     device const float *relative_states, device const float *relative_bias,
     constant SplashAttentionParams &params, threadgroup float *scores, threadgroup bfloat *probabilities,
     threadgroup float *row_max, threadgroup float *row_sum, threadgroup float *previous_scale,
-    threadgroup atomic_uint *rescale, uint3 group, uint thread_index, uint s) {
+    threadgroup atomic_uint *rescale, threadgroup int8_t *unpacked_keys, threadgroup int8_t *unpacked_values, uint3 group, uint thread_index, uint s) {
   constexpr uint M = QueryHeadsPerKVHead * SPLASH_ATTENTION_TILE_ROWS;
   const uint split = group.z;
   const uint kv_head = group.x;
@@ -104,7 +108,7 @@ inline void relative_attention_split_phase(
       queries + tile.offset, reinterpret_cast<device int8_t *>(own),
       relative_states + tile.offset / HeadDim * SPLASH_RELATIVE_ATTENTION_STATES, relative_bias, page_table,
       params.kv, kv_head, tile.first_position, tile.active_rows, run, scores, probabilities, row_max, row_sum,
-      previous_scale, rescale, splash_attention_tree(params, sequence, rows, tree, tile.first_position),
+      previous_scale, rescale, unpacked_keys, unpacked_values, splash_attention_tree(params, sequence, rows, tree, tile.first_position),
       thread_index,
       [&](thread auto &running, bool) {
         auto target = tensor(own, dextents<int, 2>{HeadDim, M}, array<int, 2>{1, HeadDim});
@@ -146,18 +150,22 @@ inline void relative_attention_split_phase(
     threadgroup float row_sum[M];                                                                             \
     threadgroup float previous_scale[M];                                                                      \
     threadgroup atomic_uint rescale;                                                                          \
+    threadgroup int8_t unpacked_keys[SplashKvTraits<CacheElement>::Key4 ? N * HeadDim : 1];                  \
+    threadgroup int8_t unpacked_values[SplashKvTraits<CacheElement>::Value4 ? N * HeadDim : 1];              \
     const uint s = splash_attention_sequence_of_tile(params, group.y);                                        \
     relative_attention_split_phase<Heads, Group, HeadDim, Window, CacheElement, Int8Queries>(                 \
         queries, partials, statistics,                                                                        \
         SPLASH_LANE_BINDING(s, page_table0, page_table1, page_table2, page_table3, page_table4, page_table5,  \
                             page_table6, page_table7),                                                        \
         tree, layout, relative_states, relative_bias, params, scores, probabilities, row_max, row_sum,        \
-        previous_scale, &rescale, group, thread_index, s);                                                    \
+        previous_scale, &rescale, unpacked_keys, unpacked_values, group, thread_index, s);                                                    \
   }
 // Over the whole history (the full layers) and over a window of the 1023
 // keys before each row (the sliding layers' 1024 keys, the row's own
 // included); INT8 pages with bf16 or INT8 queries, and BF16 pages.
 #define RELATIVE_ATTENTION_SPLITS(Suffix, Window)                                                             \
+  RELATIVE_ATTENTION_SPLIT(relative_attention_q4_split##Suffix, 8, 3, 128, Window, SplashKvInt4, false)        \
+  RELATIVE_ATTENTION_SPLIT(relative_attention_k8v4_split##Suffix, 8, 3, 128, Window, SplashKvK8V4, false)    \
   RELATIVE_ATTENTION_SPLIT(relative_attention_q8_split##Suffix, 8, 3, 128, Window, int8_t, false)             \
   RELATIVE_ATTENTION_SPLIT(relative_attention_q8q_split##Suffix, 8, 3, 128, Window, int8_t, true)             \
   RELATIVE_ATTENTION_SPLIT(relative_attention_bf16_split##Suffix, 8, 3, 128, Window, bfloat, false)
@@ -269,7 +277,7 @@ inline void relative_attention_direct_phase(
     device const float *relative_bias, device const bfloat *projection, device bfloat *hidden, device bfloat *,
     device float *, device const float *sinks, constant SplashAttentionParams &params, threadgroup float *scores,
     threadgroup bfloat *probabilities, threadgroup float *row_max, threadgroup float *row_sum,
-    threadgroup float *previous_scale, threadgroup atomic_uint *rescale, uint3 group, uint thread_index, uint, uint,
+    threadgroup float *previous_scale, threadgroup atomic_uint *rescale, threadgroup int8_t *unpacked_keys, threadgroup int8_t *unpacked_values, uint3 group, uint thread_index, uint, uint,
     uint s) {
   constexpr uint M = QueryHeadsPerKVHead * Rows, QHeads = KVHeads * QueryHeadsPerKVHead;
   constexpr uint Width = QHeads * HeadDim;
@@ -294,7 +302,7 @@ inline void relative_attention_direct_phase(
                                false>(
       queries + offset, reinterpret_cast<device int8_t *>(codes),
       relative_states + offset / HeadDim * SPLASH_RELATIVE_ATTENTION_STATES, relative_bias, page_table, params.kv,
-      kv_head, first_position, active_rows, run, scores, probabilities, row_max, row_sum, previous_scale, rescale,
+      kv_head, first_position, active_rows, run, scores, probabilities, row_max, row_sum, previous_scale, rescale, unpacked_keys, unpacked_values,
       splash_attention_tree(params, sequence, rows, tree, first_position), thread_index,
       [&](thread auto &running, bool running_full) {
         // The combine of the one split (relative_attention_tile.h's
@@ -382,15 +390,19 @@ inline void relative_attention_direct_phase(
     threadgroup float row_sum[M];                                                                             \
     threadgroup float previous_scale[M];                                                                      \
     threadgroup atomic_uint rescale;                                                                          \
+    threadgroup int8_t unpacked_keys[SplashKvTraits<CacheElement>::Key4 ? N * 128 : 1];                      \
+    threadgroup int8_t unpacked_values[SplashKvTraits<CacheElement>::Value4 ? N * 128 : 1];                  \
     const uint s = splash_attention_sequence_of_tile(params, group.y);                                        \
     relative_attention_direct_phase<8, 3, Rows, 128, Window, CacheElement, Int8Queries>(                      \
         queries, partials,                                                                                    \
         SPLASH_LANE_BINDING(s, page_table0, page_table1, page_table2, page_table3, page_table4, page_table5,  \
                             page_table6, page_table7),                                                        \
         tree, layout, relative_states, relative_bias, projection, hidden, table, sums, sinks, params, scores,  \
-        probabilities, row_max, row_sum, previous_scale, &rescale, group, thread_index, lane, simd_group, s);   \
+        probabilities, row_max, row_sum, previous_scale, &rescale, unpacked_keys, unpacked_values, group, thread_index, lane, simd_group, s);   \
   }
 #define RELATIVE_ATTENTION_DIRECTS(Suffix, Rows, Window)                                                      \
+  RELATIVE_ATTENTION_DIRECT_KERNEL(relative_attention_q4_direct##Suffix, Rows, Window, SplashKvInt4, false)   \
+  RELATIVE_ATTENTION_DIRECT_KERNEL(relative_attention_k8v4_direct##Suffix, Rows, Window, SplashKvK8V4, false) \
   RELATIVE_ATTENTION_DIRECT_KERNEL(relative_attention_q8_direct##Suffix, Rows, Window, int8_t, false)         \
   RELATIVE_ATTENTION_DIRECT_KERNEL(relative_attention_q8q_direct##Suffix, Rows, Window, int8_t, true)         \
   RELATIVE_ATTENTION_DIRECT_KERNEL(relative_attention_bf16_direct##Suffix, Rows, Window, bfloat, false)
@@ -428,7 +440,7 @@ inline void relative_attention_decode_phase(
     device bfloat *table, device float *sums, device const SplashKvPage *page_table, device const SplashTreeRow *tree,
     device const SplashLaneRows *layout, constant SplashAttentionParams &params, threadgroup float *scores,
     threadgroup bfloat *probabilities, threadgroup float *row_max, threadgroup float *row_sum,
-    threadgroup float *previous_scale, threadgroup atomic_uint *rescale, threadgroup uint *arrival, uint3 group,
+    threadgroup float *previous_scale, threadgroup atomic_uint *rescale, threadgroup int8_t *unpacked_keys, threadgroup int8_t *unpacked_values, threadgroup uint *arrival, uint3 group,
     uint thread_index, uint lane, uint simd_group) {
   using Row = RelativeAttentionRow<KVHeads * QueryHeadsPerKVHead, HeadDim>;
   constexpr uint M = RowsPerTile * QueryHeadsPerKVHead, D = HeadDim, States = Row::States;
@@ -478,7 +490,7 @@ inline void relative_attention_decode_phase(
   relative_attention_page_loop<KVHeads, QueryHeadsPerKVHead, RowsPerTile, D, Window, CacheElement, Int8Queries,
                                BoundedRescale>(
       queries, reinterpret_cast<device int8_t *>(staging), states, relative_bias, page_table, params.kv, kv_head,
-      first, rows.rows, run, scores, probabilities, row_max, row_sum, previous_scale, rescale,
+      first, rows.rows, run, scores, probabilities, row_max, row_sum, previous_scale, rescale, unpacked_keys, unpacked_values,
       splash_attention_tree(params, sequence, rows, tree, first), thread_index,
       [&](thread auto &running, bool running_full) {
         device coherent(device) float *published = partials + slot * M * D;
@@ -575,6 +587,8 @@ inline void relative_attention_decode_phase(
     threadgroup float row_sum[M];                                                                             \
     threadgroup float previous_scale[M];                                                                      \
     threadgroup atomic_uint rescale;                                                                          \
+    threadgroup int8_t unpacked_keys[SplashKvTraits<CacheElement>::Key4 ? N * 128 : 1];                      \
+    threadgroup int8_t unpacked_values[SplashKvTraits<CacheElement>::Value4 ? N * 128 : 1];                  \
     threadgroup uint arrival;                                                                                 \
     relative_attention_decode_phase<8, 3, RowsPerTile, 128, Window, PositionScaled, CacheElement, Int8Queries,  \
                                     Table, BoundedRescale>(                                                   \
@@ -582,7 +596,7 @@ inline void relative_attention_decode_phase(
         hidden, table, sums,                                                                                  \
         SPLASH_LANE_BINDING(group.y, page_table0, page_table1, page_table2, page_table3, page_table4,          \
                             page_table5, page_table6, page_table7),                                           \
-        tree, layout, params, scores, probabilities, row_max, row_sum, previous_scale, &rescale, &arrival,     \
+        tree, layout, params, scores, probabilities, row_max, row_sum, previous_scale, &rescale, unpacked_keys, unpacked_values, &arrival,     \
         group, thread_index, lane, simd_group);                                                               \
   }
 #define RELATIVE_ATTENTION_DECODE_OUTPUTS(Name, RowsPerTile, Window, PositionScaled, CacheElement, Int8Queries,   \
@@ -592,6 +606,8 @@ inline void relative_attention_decode_phase(
   RELATIVE_ATTENTION_DECODE_KERNEL(Name##_table16, RowsPerTile, Window, PositionScaled, CacheElement, Int8Queries, \
                                    true, BoundedRescale)
 #define RELATIVE_ATTENTION_DECODE_FORMATS(Suffix, RowsPerTile, Window, PositionScaled, BoundedRescale)         \
+  RELATIVE_ATTENTION_DECODE_OUTPUTS(relative_attention_q4_decode##Suffix, RowsPerTile, Window, PositionScaled, SplashKvInt4, false, BoundedRescale) \
+  RELATIVE_ATTENTION_DECODE_OUTPUTS(relative_attention_k8v4_decode##Suffix, RowsPerTile, Window, PositionScaled, SplashKvK8V4, false, BoundedRescale) \
   RELATIVE_ATTENTION_DECODE_OUTPUTS(relative_attention_q8_decode##Suffix, RowsPerTile, Window, PositionScaled,  \
                                     int8_t, false, BoundedRescale)                                            \
   RELATIVE_ATTENTION_DECODE_OUTPUTS(relative_attention_q8q_decode##Suffix, RowsPerTile, Window, PositionScaled, \
@@ -614,6 +630,8 @@ RELATIVE_ATTENTION_DECODE_VARIANTS(_r16_unbounded, 16, false)
 // The path commit (kernels/common/kv_path_commit.h) of the pages relative
 // attention stores: 8 KV heads of 128 dimensions, values dimension-major
 // (ops::RelativeAttention::addPathCommit).
+PAGED_ATTENTION_PATH_COMMIT(relative_attention_q4_commit, 8, 128, SplashKvInt4, false)
+PAGED_ATTENTION_PATH_COMMIT(relative_attention_k8v4_commit, 8, 128, SplashKvK8V4, false)
 PAGED_ATTENTION_PATH_COMMIT(relative_attention_q8_commit, 8, 128, int8_t, false)
 PAGED_ATTENTION_PATH_COMMIT(relative_attention_bf16_commit, 8, 128, bfloat, false)
 #undef PAGED_ATTENTION_PATH_COMMIT

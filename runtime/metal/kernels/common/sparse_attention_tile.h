@@ -37,7 +37,7 @@ template <typename CacheElement> struct SplashSparseStep {
   // the 96-row tile's scores and probabilities room in 32 KiB: 32 INT8 tokens
   // or 16 BF16 ones.
   static constexpr constant uint Blocks =
-      is_same<CacheElement, int8_t>::value ? 8 : 4;
+      SplashKvTraits<CacheElement>::Quantized ? 8 : 4;
   static constexpr constant uint Tokens = Blocks * SplashSparseBlockTokens;
 };
 
@@ -85,7 +85,7 @@ template <typename CacheElement, uint M, uint HeadDim> struct SplashSparseScratc
   static constexpr constant uint Tokens = SplashSparseStep<CacheElement>::Tokens;
   uint entries[Blocks];
   SplashKvPage pages[Blocks];
-  alignas(16) CacheElement stage[Tokens * HeadDim];
+  alignas(16) typename SplashKvTraits<CacheElement>::Element stage[Tokens * HeadDim];
   alignas(16) float key_scales[Tokens];
   alignas(16) float value_scales[Tokens];
   alignas(16) float scores[M * Tokens];
@@ -111,11 +111,27 @@ inline uint splash_sparse_place(threadgroup const uint *entries, threadgroup con
 // past the list's end are zero, so that their products are too.
 template <uint KVHeads, uint HeadDim, typename CacheElement, uint Tokens, bool Located>
 inline void splash_sparse_gather(
-    threadgroup CacheElement *stage, threadgroup const uint *entries,
+    threadgroup typename SplashKvTraits<CacheElement>::Element *stage, threadgroup const uint *entries,
     threadgroup const SplashKvPage *pages, threadgroup const uint *places,
     const SplashKvAddressing<KVHeads, HeadDim, CacheElement> addressing, bool values,
     uint thread_index) {
   constexpr uint D = HeadDim;
+  if constexpr (SplashKvTraits<CacheElement>::Value4) {
+    for (uint i = thread_index; i < Tokens * D; i += 256) {
+      const uint token = i / D, slot = token / SplashSparseBlockTokens;
+      int value = 0;
+      if (entries[slot] != SplashSparseNoEntry) {
+        const uint page_token = splash_sparse_place<Located>(entries, places, slot) * SplashSparseBlockTokens +
+                                token % SplashSparseBlockTokens;
+        const auto tensors = addressing.page(pages[slot]);
+        const ulong element = ulong(page_token) * D + i % D;
+        if (values) value = splash_kv_nibble(tensors.values, element);
+        else if constexpr (SplashKvTraits<CacheElement>::Key4) value = splash_kv_nibble(tensors.keys, element);
+        else value = tensors.keys[element];
+      }
+      stage[i] = int8_t(value);
+    }
+  } else {
   constexpr uint RowChunks = D * sizeof(CacheElement) / 16;
   for (uint chunk = thread_index; chunk < Tokens * RowChunks; chunk += 256) {
     const uint token = chunk / RowChunks;
@@ -130,6 +146,7 @@ inline void splash_sparse_gather(
       data = reinterpret_cast<device const uint4 *>(row)[chunk % RowChunks];
     }
     reinterpret_cast<threadgroup uint4 *>(stage + token * D)[chunk % RowChunks] = data;
+  }
   }
 }
 
@@ -253,7 +270,7 @@ inline void splash_sparse_attention_tile(
   constexpr ushort N = SplashSparseStep<CacheElement>::Tokens;
   constexpr uint Blocks = SplashSparseStep<CacheElement>::Blocks;
   constexpr ushort D = HeadDim;
-  constexpr bool Quantized = is_same<CacheElement, int8_t>::value;
+  constexpr bool Quantized = SplashKvTraits<CacheElement>::Quantized;
   constexpr uint AllRows = (1u << RowsPerTile) - 1u;
   static_assert(RowsPerTile <= SPLASH_ATTENTION_BLOCK_ROW_BITS, "an entry has a bit per row");
   const uint per_split = splash_sparse_split_entries(count, splits);
@@ -271,7 +288,7 @@ inline void splash_sparse_attention_tile(
   auto st = tensor(scratch.scores, dextents<int, 2>{N, M}, array<int, 2>{1, N});
   auto pt = tensor(scratch.probabilities, dextents<int, 2>{N, M}, array<int, 2>{1, N});
   // The stage holds the step's keys, then its values, both [token][dimension].
-  tensor<threadgroup CacheElement, dextents<int, 2>, tensor_inline> kv_stage(
+  tensor<threadgroup typename SplashKvTraits<CacheElement>::Element, dextents<int, 2>, tensor_inline> kv_stage(
       scratch.stage, dextents<int, 2>{D, N}, array<int, 2>{1, D});
   auto q0 = qt.slice<D, M>(0, 0);
   auto p0 = pt.template slice<N, M>(0, 0);

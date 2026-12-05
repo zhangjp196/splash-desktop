@@ -392,7 +392,6 @@ inline void moveBlock(kv::Layout layout, uint32_t layer, const HostKvExtents &fr
   if (!layout.valuesTokenMajor)
     throw std::invalid_argument("a block of values in dimension order is not one run");
   constexpr uint32_t tokens = SPLASH_ATTENTION_BLOCK_TOKENS;
-  const uint64_t elementBytes = layout.format == kv::Format::Int8 ? 1 : 2;
   const auto move = [&](uint32_t tensor, uint64_t source, uint64_t target, uint64_t bytes) {
     std::byte *moved = from.slab<std::byte>(layer, tensor, fromPage) + source;
     std::copy_n(moved, bytes, to.slab<std::byte>(layer, tensor, toPage) + target);
@@ -400,11 +399,18 @@ inline void moveBlock(kv::Layout layout, uint32_t layer, const HostKvExtents &fr
   };
   for (uint32_t head = 0; head < layout.kvHeads; ++head) {
     // Token-major values sit where keys do (HostKvExtents::valueElement).
-    for (const uint32_t tensor : {SPLASH_KV_KEYS, SPLASH_KV_VALUES})
-      move(tensor, splash_kv_key_element(head, fromPlace * tokens, 0, layout.headDimension) * elementBytes,
-           splash_kv_key_element(head, toPlace * tokens, 0, layout.headDimension) * elementBytes,
-           uint64_t{tokens} * layout.headDimension * elementBytes);
-    if (layout.format == kv::Format::Int8)
+    for (const uint32_t tensor : {SPLASH_KV_KEYS, SPLASH_KV_VALUES}) {
+      const bool packed = layout.format == kv::Format::Int4 ||
+                          (layout.format == kv::Format::K8V4 && tensor == SPLASH_KV_VALUES);
+      const uint64_t bytes = layout.format == kv::Format::BFloat16 ? 2 : 1;
+      const auto offset = [&](uint32_t place) {
+        const auto index = splash_kv_key_element(head, place * tokens, 0, layout.headDimension);
+        return packed ? index / 2 : index * bytes;
+      };
+      const uint64_t elements = uint64_t{tokens} * layout.headDimension;
+      move(tensor, offset(fromPlace), offset(toPlace), packed ? elements / 2 : elements * bytes);
+    }
+    if (layout.format != kv::Format::BFloat16)
       for (const uint32_t tensor : {SPLASH_KV_KEY_SCALES, SPLASH_KV_VALUE_SCALES})
         move(tensor, splash_kv_scale_element(head, fromPlace * tokens) * sizeof(float),
              splash_kv_scale_element(head, toPlace * tokens) * sizeof(float), tokens * sizeof(float));

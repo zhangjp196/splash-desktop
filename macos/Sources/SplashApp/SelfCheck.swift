@@ -54,6 +54,9 @@ enum SelfCheck {
             sample.requestTimeout = "30m"
             sample.thinkingTokenBudget = "4096"
             sample.decodeShare = "0.5"
+            // The four-bit formats warn about answer quality: render the
+            // serving page with one chosen so the warning stays in the check.
+            sample.kvFormat = "int4"
             for section in SettingsSection.allCases {
                 write(
                     SettingsEditor(settings: .constant(sample), baseline: sample, section: section),

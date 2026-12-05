@@ -492,6 +492,18 @@ void testPersistentCacheNamespace() {
                                        model.stateLayout) != name &&
               persistentCacheNamespace(identity('a', "build", kv::Format::Int8), states) != name,
           "other models or layouts shared a cache namespace");
+  // Every format and value order names its own persistent bytes.
+  std::vector<std::string> kvNamespaces;
+  for (const kv::Format format : {kv::Format::Int8, kv::Format::BFloat16, kv::Format::Int4, kv::Format::K8V4}) {
+    for (const bool tokenMajor : {false, true}) {
+      RuntimeCacheIdentity candidate = identity('a', "build", format);
+      candidate.kvLayout.valuesTokenMajor = tokenMajor;
+      const std::string candidateName = persistentCacheNamespace(candidate, model.stateLayout);
+      require(std::ranges::find(kvNamespaces, candidateName) == kvNamespaces.end(),
+              "KV formats or value orders shared a persistent cache namespace");
+      kvNamespaces.push_back(candidateName);
+    }
+  }
   // A cached state holds the codes of its recurrent layers (ops::StateCodec)
   // whatever the lanes' state format, so both formats read one namespace:
   // the dense layout's, whose change would leave every 27B's and 35B's

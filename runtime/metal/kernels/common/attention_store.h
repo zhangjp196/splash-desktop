@@ -25,6 +25,8 @@ using namespace metal;
 // simdgroup of the HeadDim threads for the keys and then the values, for
 // INT8; BF16 has none.
 #define SPLASH_STORE_MAXIMA_int8_t(HeadDim) threadgroup float maxima[2 * ((HeadDim) / 32)];
+#define SPLASH_STORE_MAXIMA_SplashKvInt4(HeadDim) SPLASH_STORE_MAXIMA_int8_t(HeadDim)
+#define SPLASH_STORE_MAXIMA_SplashKvK8V4(HeadDim) SPLASH_STORE_MAXIMA_int8_t(HeadDim)
 #define SPLASH_STORE_MAXIMA_bfloat(HeadDim) threadgroup float *maxima = nullptr;
 
 // The largest magnitude of each of the threadgroup's two values, keys' first
@@ -74,12 +76,20 @@ __attribute__((always_inline)) inline void splash_store_kv_slot(
     slab.values[value_index] = value;
   } else {
     const float2 maximum = splash_store_maxima<HeadDim>(float(key), float(value), maxima, simd_lane, simd_group);
-    slab.keys[key_index] = splash_store_code(float(key), maximum.x);
-    slab.values[value_index] = splash_store_code(float(value), maximum.y);
+    constexpr bool Key4 = SplashKvTraits<CacheElement>::Key4;
+    constexpr bool Value4 = SplashKvTraits<CacheElement>::Value4;
+    constexpr float KeyMax = Key4 ? 7.0f : 127.0f;
+    constexpr float ValueMax = Value4 ? 7.0f : 127.0f;
+    const int key_code = maximum.x == 0.0f ? 0 : clamp(int(rint(float(key) * KeyMax / maximum.x)), -int(KeyMax), int(KeyMax));
+    const int value_code = maximum.y == 0.0f ? 0 : clamp(int(rint(float(value) * ValueMax / maximum.y)), -int(ValueMax), int(ValueMax));
+    if constexpr (Key4) splash_kv_store_nibble(slab.keys, key_index, key_code);
+    else slab.keys[key_index] = int8_t(key_code);
+    if constexpr (Value4) splash_kv_store_nibble(slab.values, value_index, value_code);
+    else slab.values[value_index] = int8_t(value_code);
     if (dimension == 0) {
       const ulong scale_index = splash_q8_scale_index<KVHeads>(0, 0, page_token);
-      slab.key_scales[scale_index] = maximum.x == 0.0f ? 0.0f : maximum.x / 127.0f;
-      slab.value_scales[scale_index] = maximum.y == 0.0f ? 0.0f : maximum.y / 127.0f;
+      slab.key_scales[scale_index] = maximum.x == 0.0f ? 0.0f : maximum.x / KeyMax;
+      slab.value_scales[scale_index] = maximum.y == 0.0f ? 0.0f : maximum.y / ValueMax;
     }
   }
 }

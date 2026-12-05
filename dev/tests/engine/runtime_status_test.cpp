@@ -16,6 +16,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -398,6 +399,17 @@ void testCleanRuntimeStatus(const char *goldenPath) {
   require(bf16Status.find("\"format\":\"bf16\"") != std::string::npos &&
               bf16Status.find("\"scale_type\":\"none\"") != std::string::npos,
           "BF16 cache identity advertised INT8 storage");
+  for (const auto &[format, name, quantization] : {
+           std::tuple{kv::Format::Int4, "int4", "symmetric_int4"},
+           std::tuple{kv::Format::K8V4, "k8v4", "symmetric_k8v4"}}) {
+    StatusInputs quantized = status;
+    quantized.identity.kvLayout.format = format;
+    const std::string actual = quantized.json();
+    require(actual.find(std::string("\"format\":\"") + name + "\"") != std::string::npos &&
+                actual.find(std::string("\"quantization\":\"") + quantization + "\"") != std::string::npos &&
+                actual.find("\"scale_type\":\"float32\"") != std::string::npos,
+            "four-bit cache identity did not describe its storage");
+  }
   // YaRN's factor, to the digits that read back as it, as a context of a
   // million tokens takes it, and its original window, which every key went
   // through; the rest of the document keeps its precision.

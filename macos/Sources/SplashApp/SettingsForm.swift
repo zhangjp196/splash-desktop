@@ -360,6 +360,12 @@ struct SettingsEditor: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    if settings.kvFormat == "int4" || settings.kvFormat == "k8v4" {
+                        Text(L10n.string("help.kv"))
+                            .font(.system(size: 10))
+                            .foregroundStyle(SplashPalette.amber)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 FieldColumn(title: L10n.string("field.state_format"), help: L10n.string("help.state_format")) {
                     Picker("", selection: $settings.stateFormat) {

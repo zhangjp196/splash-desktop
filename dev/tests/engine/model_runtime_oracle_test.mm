@@ -4565,7 +4565,9 @@ std::vector<uint8_t> slotBytes(const kv::PageStorage &pages, std::span<const uin
   require(position / kv::kPageTokens < pageTable.size(), "a K/V slot past its lane's pages");
   const auto token = static_cast<uint32_t>(position % kv::kPageTokens);
   const uint32_t dimension = layout.headDimension;
-  const uint64_t element = layout.format == kv::Format::Int8 ? 1 : sizeof(uint16_t);
+  const bool keyPacked = layout.format == kv::Format::Int4;
+  const bool valuePacked = keyPacked || layout.format == kv::Format::K8V4;
+  const uint64_t element = layout.format == kv::Format::BFloat16 ? sizeof(uint16_t) : 1;
   std::vector<uint8_t> bytes;
   for (uint32_t layer = 0; layer < layout.attentionLayers; ++layer) {
     const std::array<std::span<std::byte>, 4> spans =
@@ -4574,15 +4576,23 @@ std::vector<uint8_t> slotBytes(const kv::PageStorage &pages, std::span<const uin
       const auto *data = reinterpret_cast<const uint8_t *>(spans[tensor].data()) + at;
       bytes.insert(bytes.end(), data, data + count);
     };
+    const auto appendElement = [&](uint32_t tensor, size_t index, bool packed) {
+      if (packed) {
+        const auto *data = reinterpret_cast<const uint8_t *>(spans[tensor].data());
+        bytes.push_back((data[index / 2] >> (4 * (index % 2))) & 0x0f);
+      } else {
+        append(tensor, index * element, element);
+      }
+    };
     for (uint32_t head = 0; head < layout.kvHeads; ++head) {
-      append(SPLASH_KV_KEYS, splash_kv_key_element(head, token, 0, dimension) * element, dimension * element);
-      for (uint32_t at = 0; at < dimension; ++at)
-        append(SPLASH_KV_VALUES,
-               (layout.valuesTokenMajor ? splash_kv_key_element(head, token, at, dimension)
-                                        : splash_kv_value_element(head, token, at, dimension)) *
-                   element,
-               element);
-      if (layout.format == kv::Format::Int8)
+      for (uint32_t at = 0; at < dimension; ++at) {
+        appendElement(SPLASH_KV_KEYS, splash_kv_key_element(head, token, at, dimension), keyPacked);
+        appendElement(SPLASH_KV_VALUES,
+                      layout.valuesTokenMajor ? splash_kv_key_element(head, token, at, dimension)
+                                              : splash_kv_value_element(head, token, at, dimension),
+                      valuePacked);
+      }
+      if (layout.format != kv::Format::BFloat16)
         for (const uint32_t scales : {SPLASH_KV_KEY_SCALES, SPLASH_KV_VALUE_SCALES})
           append(scales, splash_kv_scale_element(head, token) * sizeof(float), sizeof(float));
     }
@@ -7115,7 +7125,7 @@ int main(int argc, char **argv) {
     // expert tiles stay every other check's.
     model::ModelLoadOptions loadOptions;
     if (argc < 3)
-      fail("usage: model-runtime-oracle METALLIB MODEL_ROOT [--kv-format int8|bf16] [--state-format fp32|bf16] "
+      fail("usage: model-runtime-oracle METALLIB MODEL_ROOT [--kv-format int8|int4|k8v4|bf16] [--state-format fp32|bf16] "
            "[--cached-states int8|exact] "
            "[--ane-ffn-share SHARE] [--ane-ffn-fault EVALUATION] [--weights original|auto] [--ple-memory SIZE] "
            "[--expert-memory SIZE] [--max-context TOKENS] [--lanes N] [--spill-tokens N] [--spill-window PAGES] "
@@ -7142,8 +7152,11 @@ int main(int argc, char **argv) {
       }
       else if (option == "--kv-format" && i + 1 < argc) {
         const std::string_view value(argv[++i]);
-        if (value != "int8" && value != "bf16") fail("invalid KV format");
-        format = value == "int8" ? kv::Format::Int8 : kv::Format::BFloat16;
+        if (value == "int8") format = kv::Format::Int8;
+        else if (value == "int4") format = kv::Format::Int4;
+        else if (value == "k8v4") format = kv::Format::K8V4;
+        else if (value == "bf16") format = kv::Format::BFloat16;
+        else fail("invalid KV format");
       } else if (option == "--state-format" && i + 1 < argc) {
         const std::string_view value(argv[++i]);
         if (value != "fp32" && value != "bf16") fail("invalid state format");

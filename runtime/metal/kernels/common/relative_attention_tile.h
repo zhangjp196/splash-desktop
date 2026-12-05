@@ -384,10 +384,12 @@ inline void relative_attention_page_loop(
     threadgroup float *scores, threadgroup bfloat *probabilities,
     threadgroup float *row_max, threadgroup float *row_sum,
     threadgroup float *previous_scale, threadgroup atomic_uint *rescale,
-    SplashAttentionTree tree, uint thread_index, Store store) {
+    threadgroup int8_t *unpacked_keys, threadgroup int8_t *unpacked_values, SplashAttentionTree tree, uint thread_index, Store store) {
   constexpr ushort M = RowsPerTile * QueryHeadsPerKVHead;
   constexpr ushort MM = relative_attention_matmul_rows(M);
-  constexpr bool Quantized = is_same<CacheElement, int8_t>::value;
+  using Traits = SplashKvTraits<CacheElement>;
+  using CacheScalar = typename Traits::Element;
+  constexpr bool Quantized = Traits::Quantized;
   constexpr ushort N = SplashKvPageTokens;
   constexpr ushort D = HeadDim;
   constexpr uint States = SPLASH_RELATIVE_ATTENTION_STATES;
@@ -454,10 +456,18 @@ inline void relative_attention_page_loop(
   auto st = tensor(page_score_tile, dextents<int, 2>{N, MM}, array<int, 2>{1, N});
   auto pt = tensor(probabilities, dextents<int, 2>{N, MM}, array<int, 2>{1, N});
   auto p0 = pt.slice<N, MM>(0, 0);
-  auto key_type = tensor(static_cast<device CacheElement *>(nullptr),
-                         dextents<int, 2>{D, N}, array<int, 2>{1, D});
-  auto value_type = tensor(static_cast<device CacheElement *>(nullptr),
-                           dextents<int, 2>{N, D}, array<int, 2>{1, N});
+  auto key_type = [&]() {
+    if constexpr (Traits::Key4)
+      return tensor(unpacked_keys, dextents<int, 2>{D, N}, array<int, 2>{1, D});
+    else
+      return tensor(static_cast<device CacheScalar *>(nullptr), dextents<int, 2>{D, N}, array<int, 2>{1, D});
+  }();
+  auto value_type = [&]() {
+    if constexpr (Traits::Value4)
+      return tensor(unpacked_values, dextents<int, 2>{N, D}, array<int, 2>{1, N});
+    else
+      return tensor(static_cast<device CacheScalar *>(nullptr), dextents<int, 2>{N, D}, array<int, 2>{1, N});
+  }();
   const SplashKvAddressing<KVHeads, HeadDim, CacheElement> addressing(kv, kv_head);
   auto q0 = qt.template slice<D, MM>(0, 0);
   auto k0 = key_type.template slice<D, N>(0, 0);
@@ -486,8 +496,30 @@ inline void relative_attention_page_loop(
     const SplashKvPageTensors<CacheElement> tensors =
         addressing.page(page_table[page]);
     uint token_start = page * N;
-    auto kt = tensor(tensors.keys, dextents<int, 2>{D, N}, array<int, 2>{1, D});
-    auto vt = tensor(tensors.values, dextents<int, 2>{N, D}, array<int, 2>{1, N});
+    // Values are dimension-major: neighboring tokens share a packed byte.
+    // Atomic nibble loads pair with the stores of concurrently prepared rows.
+    // Unpack into the original matrix layouts before the cooperative matmuls.
+    if constexpr (Traits::Key4 || Traits::Value4) {
+      for (uint i = thread_index; i < N * D; i += 256) {
+        if constexpr (Traits::Key4)
+          unpacked_keys[i] = int8_t(splash_kv_nibble(tensors.keys, i));
+        if constexpr (Traits::Value4)
+          unpacked_values[i] = int8_t(splash_kv_nibble(tensors.values, i));
+      }
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    auto kt = [&]() {
+      if constexpr (Traits::Key4)
+        return tensor(unpacked_keys, dextents<int, 2>{D, N}, array<int, 2>{1, D});
+      else
+        return tensor(tensors.keys, dextents<int, 2>{D, N}, array<int, 2>{1, D});
+    }();
+    auto vt = [&]() {
+      if constexpr (Traits::Value4)
+        return tensor(unpacked_values, dextents<int, 2>{N, D}, array<int, 2>{1, N});
+      else
+        return tensor(tensors.values, dextents<int, 2>{N, D}, array<int, 2>{1, N});
+    }();
 
     auto page_scores = qk.template get_destination_cooperative_tensor<
         decltype(q0), decltype(k0), Score>();
@@ -736,17 +768,24 @@ inline void relative_attention_store_head(device const bfloat *keys, device cons
     for (uint i = 0; i < Blocks; ++i)
       maximum = max(maximum, abs(float2(float(clipped[i]), float(normalized[i]))));
     maximum = float2(simd_max(maximum.x), simd_max(maximum.y));
+    constexpr bool Key4 = SplashKvTraits<CacheElement>::Key4;
+    constexpr bool Value4 = SplashKvTraits<CacheElement>::Value4;
+    constexpr float KeyMax = Key4 ? 7.0f : 127.0f, ValueMax = Value4 ? 7.0f : 127.0f;
 #pragma unroll
     for (uint i = 0; i < Blocks; ++i) {
-      slab.keys[splash_kv_key_index<KHeads, HeadDim>(0, 0, token, 32 * i + lane)] =
-          splash_store_code(float(clipped[i]), maximum.x);
-      slab.values[splash_kv_value_index<KHeads, HeadDim>(0, 0, token, 32 * i + lane)] =
-          splash_store_code(float(normalized[i]), maximum.y);
+      const ulong ki = splash_kv_key_index<KHeads, HeadDim>(0, 0, token, 32 * i + lane);
+      const ulong vi = splash_kv_value_index<KHeads, HeadDim>(0, 0, token, 32 * i + lane);
+      const int kc = maximum.x == 0.0f ? 0 : clamp(int(rint(float(clipped[i]) * KeyMax / maximum.x)), -int(KeyMax), int(KeyMax));
+      const int vc = maximum.y == 0.0f ? 0 : clamp(int(rint(float(normalized[i]) * ValueMax / maximum.y)), -int(ValueMax), int(ValueMax));
+      if constexpr (Key4) splash_kv_store_nibble(slab.keys, ki, kc);
+      else slab.keys[ki] = int8_t(kc);
+      if constexpr (Value4) splash_kv_store_nibble(slab.values, vi, vc);
+      else slab.values[vi] = int8_t(vc);
     }
     if (lane == 0) {
       const ulong scale_index = splash_q8_scale_index<KHeads>(0, 0, token);
-      slab.key_scales[scale_index] = maximum.x == 0.0f ? 0.0f : maximum.x / 127.0f;
-      slab.value_scales[scale_index] = maximum.y == 0.0f ? 0.0f : maximum.y / 127.0f;
+      slab.key_scales[scale_index] = maximum.x == 0.0f ? 0.0f : maximum.x / KeyMax;
+      slab.value_scales[scale_index] = maximum.y == 0.0f ? 0.0f : maximum.y / ValueMax;
     }
   }
 }

@@ -226,6 +226,14 @@ SPARSE_SPLIT(attention_q8_sparse_kv2_g8_vt, 2, 8, 256, int8_t)
 SPARSE_SPLIT(attention_bf16_sparse_kv2_g8_vt, 2, 8, 256, bfloat)
 SPARSE_LOCATED_SPLIT(attention_q8_sparse_located_kv2_g8_vt, 2, 8, 256, int8_t)
 SPARSE_LOCATED_SPLIT(attention_bf16_sparse_located_kv2_g8_vt, 2, 8, 256, bfloat)
+#define PACKED_SPARSE(Prefix, Type) \
+  SPARSE_SPLIT(attention_##Prefix##_sparse_kv2_g12_vt, 2, 12, 256, Type) \
+  SPARSE_LOCATED_SPLIT(attention_##Prefix##_sparse_located_kv2_g12_vt, 2, 12, 256, Type) \
+  SPARSE_SPLIT(attention_##Prefix##_sparse_kv2_g8_vt, 2, 8, 256, Type) \
+  SPARSE_LOCATED_SPLIT(attention_##Prefix##_sparse_located_kv2_g8_vt, 2, 8, 256, Type)
+PACKED_SPARSE(q4, SplashKvInt4)
+PACKED_SPARSE(k8v4, SplashKvK8V4)
+#undef PACKED_SPARSE
 #undef SPARSE_LOCATED_SPLIT
 #undef SPARSE_SPLIT
 #undef SPARSE_SPLIT_BODY

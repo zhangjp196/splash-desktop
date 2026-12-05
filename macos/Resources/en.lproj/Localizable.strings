@@ -28,7 +28,7 @@
 "field.language_only" = "Text only";
 "help.language_only" = "Skip the vision tower. Images are ignored.";
 "field.kv" = "KV cache precision";
-"help.kv" = "Lower precision fits more context into the same memory.";
+"help.kv" = "Lower precision saves memory but can reduce answer quality, especially 4-bit.";
 "kv.int8" = "8-bit";
 "kv.int4" = "4-bit";
 "kv.k8v4" = "8/4-bit";

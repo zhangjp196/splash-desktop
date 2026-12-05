@@ -942,7 +942,9 @@ void checkPlans(metal::MetalBackend &backend) {
 void checkProjection(metal::MetalBackend &backend, kv::Format format, bool rotated, bool float32, bool verify) {
   const ops::AttentionVariant variant{.rotated = rotated, .windowTokens = 0};
   const kv::Layout layout = layoutOf(format);
-  const bool int8 = format == kv::Format::Int8;
+  const bool quantized = format != kv::Format::BFloat16;
+  const bool packedKeys = format == kv::Format::Int4;
+  const bool packedValues = packedKeys || format == kv::Format::K8V4;
   const uint32_t lanes = verify ? 3 : 1, rows = verify ? kLaneRows : 37, stride = verify ? kPageTokens : 64;
   const uint32_t packedWidth = (kQueryHeads + 2 * kKvHeads) * kHeadDimension;
   const metal::MetalBuffer packed = zeroed(backend, uint64_t{lanes} * rows * packedWidth * 2);
@@ -965,7 +967,8 @@ void checkProjection(metal::MetalBackend &backend, kv::Format format, bool rotat
   const metal::MetalBuffer layoutRows = zeroed(backend, uint64_t{lanes} * sizeof(SplashLaneRows));
   uint32_t allPages = 0;
   for (uint32_t lane = 0; lane < lanes; ++lane) {
-    sequences.push_back(ops::PagedAttention::chunkParams(100 * lane, rows, stride, (100 * lane + rows + 31) / 32));
+    const uint32_t history = packedValues ? 31 + 2 * lane : 100 * lane;
+    sequences.push_back(ops::PagedAttention::chunkParams(history, rows, stride, (history + rows + 31) / 32));
     contents<SplashLaneRows>(layoutRows)[lane] = {lane * rows, rows};
     allPages += sequences.back().page_table_entries;
   }
@@ -979,10 +982,18 @@ void checkProjection(metal::MetalBackend &backend, kv::Format format, bool rotat
     tables.push_back(zeroed(backend, uint64_t{sequences[lane].page_table_entries} * sizeof(SplashKvPage)));
     pool.writeTable(pageIds.back(), tables.back());
   }
+  if (packedValues)
+    for (uint32_t page = 0; page < pool.pageCount(); ++page) {
+      const auto bytes = pool.layerSpans(page, 0)[SPLASH_KV_VALUES];
+      std::fill(bytes.begin(), bytes.end(), std::byte{0xa5});
+    }
   metal::CommandGraph graph;
   ops::PagedAttention::addProjection(graph, packed, queryNorm, keyNorm, ropeCos, ropeSin, queries, pool.layer(0),
                                      tables, sequences, {layoutRows, lanes * rows}, kQueryHeads, layout, variant);
-  const std::string kernel = std::string(int8 ? "attention_q8_qkv_kv4_g8_d128" : "attention_bf16_qkv_kv4_g8_d128") +
+  const char *prefix = format == kv::Format::Int4 ? "attention_q4_qkv_kv4_g8_d128"
+                       : format == kv::Format::K8V4 ? "attention_k8v4_qkv_kv4_g8_d128"
+                       : quantized ? "attention_q8_qkv_kv4_g8_d128" : "attention_bf16_qkv_kv4_g8_d128";
+  const std::string kernel = std::string(prefix) +
                              (rotated ? "" : "_nope") + (float32 ? "_f32" : "");
   require(graph.dispatches().size() == 1 && graph.dispatches()[0].pipelineName == kernel &&
               graph.dispatches()[0].threadsPerThreadgroup.x == kHeadDimension &&
@@ -990,18 +1001,45 @@ void checkProjection(metal::MetalBackend &backend, kv::Format format, bool rotat
           "the projection runs another kernel or binds tables it does not read");
   // A row's stored element of a K/V tensor: a BF16 page's value, or an INT8
   // page's code times its row's scale, and the scale.
-  const auto stored = [&](uint32_t lane, uint32_t row, bool value, uint32_t head, uint32_t d) {
-    const uint32_t token = sequences[lane].committed_tokens + row, id = pageIds[lane][token / 32], slot = token % 32;
+  const auto storedAt = [&](uint32_t lane, uint32_t token, bool value, uint32_t head, uint32_t d) {
+    const uint32_t id = pageIds[lane][token / 32], slot = token % 32;
     const uint64_t index =
         value ? pool.valueElement(head, slot, d) : splash_kv_key_element(head, slot, d, kHeadDimension);
-    if (!int8)
-      return std::pair{double(bf16ToFloat(pool.slab<uint16_t>(0, value ? SPLASH_KV_VALUES : SPLASH_KV_KEYS, id)[index])),
-                       0.0};
+    const uint32_t tensor = value ? SPLASH_KV_VALUES : SPLASH_KV_KEYS;
+    if (!quantized)
+      return std::pair{double(bf16ToFloat(pool.slab<uint16_t>(0, tensor, id)[index])), 0.0};
     const double scale =
         pool.slab<float>(0, value ? SPLASH_KV_VALUE_SCALES : SPLASH_KV_KEY_SCALES, id)[splash_kv_scale_element(head, slot)];
-    return std::pair{double(pool.slab<int8_t>(0, value ? SPLASH_KV_VALUES : SPLASH_KV_KEYS, id)[index]) * scale, scale};
+    int code;
+    if (value ? packedValues : packedKeys) {
+      const uint8_t byte = pool.slab<uint8_t>(0, tensor, id)[index / 2];
+      const int nibble = (byte >> ((index % 2) * 4)) & 15;
+      code = nibble < 8 ? nibble : nibble - 16;
+    } else {
+      code = pool.slab<int8_t>(0, tensor, id)[index];
+    }
+    return std::pair{double(code) * scale, scale};
+  };
+  const auto stored = [&](uint32_t lane, uint32_t row, bool value, uint32_t head, uint32_t d) {
+    return storedAt(lane, sequences[lane].committed_tokens + row, value, head, d);
   };
   static_cast<void>(backend.submitCommandAsync(graph.dispatches()).wait());
+  if (packedValues)
+    for (uint32_t lane = 0; lane < lanes; ++lane) {
+      const uint32_t first = sequences[lane].committed_tokens;
+      for (const uint32_t token : {first - 1, first + rows}) {
+        if (token / kPageTokens >= pageIds[lane].size()) continue;
+        const uint32_t id = pageIds[lane][token / kPageTokens];
+        for (uint32_t head = 0; head < kKvHeads; ++head)
+          for (uint32_t d = 0; d < kHeadDimension; ++d) {
+            const auto index = pool.valueElement(head, token % kPageTokens, d);
+            const uint8_t byte = pool.slab<uint8_t>(0, SPLASH_KV_VALUES, id)[index / 2];
+            const unsigned shift = unsigned(index % 2) * 4;
+            require(((byte >> shift) & 15) == ((0xa5 >> shift) & 15),
+                    "projection overwrote a neighbouring value nibble");
+          }
+      }
+    }
   for (uint32_t lane = 0; lane < lanes; ++lane)
     for (uint32_t row = 0; row < rows; ++row) {
       const uint64_t packedRow = (uint64_t{lane} * rows + row) * packedWidth;
@@ -1042,16 +1080,69 @@ void checkProjection(metal::MetalBackend &backend, kv::Format format, bool rotat
                     "the prepare's rotation differs from NeoX's half split in fp64");
           }
         }
-        if (!isQuery)
+        if (!isQuery) {
+          double largest = 0;
+          for (uint32_t d = 0; d < kHeadDimension; ++d)
+            largest = std::max(largest, double(std::fabs(bf16ToFloat(source[kKvHeads * kHeadDimension + d]))));
           for (uint32_t d = 0; d < kHeadDimension; ++d) {
             const double source_value = bf16ToFloat(source[kKvHeads * kHeadDimension + d]);
             const auto [actual, scale] = stored(lane, row, true, h, d);
+            if (quantized)
+              require(std::fabs(scale - largest / (packedValues ? 7.0 : 127.0)) <= 1e-6,
+                      "the prepare's value scale differs from the row maximum");
             require(scale ? std::fabs(actual / scale - std::nearbyint(source_value / scale)) <= 1
                           : actual == source_value,
                     "the prepare's value store differs");
           }
+        }
       }
     }
+  // Read exactly the pages produced by the production projection. Cached prefix
+  // slots are zero-filled, including their scales; the sink has score zero.
+  if (packedValues) {
+    const auto workspace = ops::PagedAttention::workspace(lanes * ops::kAttentionSequenceSplits, kQueryHeads, layout);
+    const auto plan = ops::PagedAttention::plan(sequences, kQueryHeads, layout, test::attentionRow(ops::kNever),
+                                                ops::Int8Activations::Off, workspace, variant);
+    const auto partials = poisoned(backend, workspace.partialsBytes);
+    const auto statistics = poisoned(backend, workspace.statisticsBytes);
+    const auto output = zeroed(backend, uint64_t{lanes} * rows * kQueryHeads * kHeadDimension * 2);
+    const auto sinks = zeroed(backend, kQueryHeads * sizeof(float));
+    std::vector<ops::AttentionHistory> histories;
+    for (const auto &table : tables) histories.push_back({pool.layer(0), table});
+    metal::CommandGraph attention;
+    ops::PagedAttention::addAttention(attention, plan, queries, partials, statistics, sequences, histories,
+                                      {layoutRows, lanes * rows}, {{}, output}, sinks);
+    static_cast<void>(backend.submitCommandAsync(attention.dispatches()).wait());
+    for (uint32_t lane = 0; lane < lanes; ++lane)
+      for (uint32_t row = 0; row < rows; ++row)
+        for (uint32_t head = 0; head < kQueryHeads; ++head) {
+          const uint32_t position = sequences[lane].committed_tokens + row, kvHead = head / kGroup;
+          const uint64_t qi = (((uint64_t{lane} * kKvHeads + kvHead) * stride + row) * kGroup + head % kGroup) * kHeadDimension;
+          std::vector<double> weights(position + 1);
+          double maximum = 0;
+          for (uint32_t token = 0; token <= position; ++token) {
+            double score = 0;
+            for (uint32_t d = 0; d < kHeadDimension; ++d)
+              score += bf16ToFloat(contents<uint16_t>(queries)[qi + d]) * storedAt(lane, token, false, kvHead, d).first;
+            weights[token] = score / std::sqrt(double(kHeadDimension));
+            maximum = std::max(maximum, weights[token]);
+          }
+          double denominator = std::exp(-maximum);
+          for (double &weight : weights) { weight = std::exp(weight - maximum); denominator += weight; }
+          for (uint32_t d = 0; d < kHeadDimension; ++d) {
+            double expected = 0, mass = 0;
+            for (uint32_t token = 0; token <= position; ++token) {
+              const double contribution = weights[token] / denominator * storedAt(lane, token, true, kvHead, d).first;
+              expected += contribution;
+              mass += std::fabs(contribution);
+            }
+            const uint64_t index = ((uint64_t{lane} * rows + row) * kQueryHeads + head) * kHeadDimension + d;
+            const double actual = bf16ToFloat(contents<uint16_t>(output)[index]);
+            require(std::isfinite(actual) && std::fabs(actual - expected) <= mass / 256 + ulpBf16(float(expected)),
+                    "quantized projection followed by attention differs from CPU reference");
+          }
+        }
+  }
   std::cout << "attention prepare: " << kv::formatName(format) << (rotated ? " RoPE 64" : " NoPE")
             << (verify ? " lanes" : " chunk") << (float32 ? " f32" : " bf16") << " norms PASS\n";
 }
@@ -1167,7 +1258,7 @@ int main(int argc, char **argv) {
     for (const bool rotated : {true, false})
       for (const bool float32 : test::familyNorms(kGeometry))
         for (const bool verify : {false, true})
-          for (const kv::Format format : {kv::Format::Int8, kv::Format::BFloat16})
+          for (const kv::Format format : {kv::Format::Int8, kv::Format::BFloat16, kv::Format::Int4, kv::Format::K8V4})
             checkProjection(backend, format, rotated, float32, verify);
     checkOutputRows(backend);
     // INT8 pages score against bf16 queries and against INT8 ones in every

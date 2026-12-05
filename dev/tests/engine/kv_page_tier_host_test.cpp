@@ -455,6 +455,14 @@ int main() {
       windowedCopiesAreTwoParts(readers, format);
       aPartThatFailsFailsItsCopy(readers, format);
     }
+    // Packed pages exercise real SSD transfers in dense, windowed, and
+    // block-record layouts, including Index-only restores.
+    for (const kv::Format format : {kv::Format::Int4, kv::Format::K8V4}) {
+      for (const kv::Layout layout : {kv::Layout{10, 2, 256, format},
+                                      kv::Layout{6, 2, 256, format, 0, false, 512, 0b010110},
+                                      kv::Layout{12, 2, 256, format, 128, true, 0, 0, kv::Reads::SelectedBlocks}})
+        roundTrips(readers, layout);
+    }
   } catch (const std::exception &error) {
     std::cerr << "kv page tier host tests failed: " << error.what() << '\n';
     return 1;

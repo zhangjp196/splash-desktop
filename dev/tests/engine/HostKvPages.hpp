@@ -4,6 +4,7 @@
 #include "ops/KvSlotFormat.hpp"
 #include "ops/PagedKv.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -34,8 +35,10 @@ public:
   [[nodiscard]] kv::SlotFormat::LayerSpans slotSpans(uint32_t page, uint32_t slot) const {
     std::byte *at = bytes_.data() + page * layout_.bytesPerModelPage() + slot * layout_.bytesPerLayerPage();
     kv::SlotFormat::LayerSpans result;
+    const std::array<uint64_t, 4> sizes{layout_.dataBytesPerLayerPageK(), layout_.scaleBytesPerLayerPageK(),
+                                        layout_.dataBytesPerLayerPageV(), layout_.scaleBytesPerLayerPageV()};
     for (uint32_t tensor = SPLASH_KV_KEYS; tensor <= SPLASH_KV_VALUE_SCALES; ++tensor) {
-      const uint64_t bytes = tensor % 2 ? layout_.scaleBytesPerLayerPage() : layout_.dataBytesPerLayerPage();
+      const uint64_t bytes = sizes[tensor];
       result[tensor] = {at, bytes};
       at += bytes;
     }

@@ -511,6 +511,159 @@ inline void splash_paged_attention_tile(
   }
 }
 
+// Packed pages are unpacked into threadgroup int8 operands before each matmul.
+template <uint KVHeads, uint QueryHeadsPerKVHead, uint RowsPerTile, uint HeadDim,
+          uint Window, typename CacheElement, bool Int8Queries>
+inline void splash_paged_attention_packed_tile(
+    device bfloat *tile_queries, device const SplashKvPage *page_table,
+    SplashKvLayer kv, uint kv_head, uint committed_tokens, uint active_rows, uint splits,
+    uint split, device float *partials, device float *statistics, ulong slot,
+    threadgroup float *scores, threadgroup bfloat *probabilities,
+    threadgroup float *row_max, threadgroup float *row_sum,
+    threadgroup float *previous_scale, threadgroup atomic_uint *rescale,
+    SplashAttentionTree tree, threadgroup int8_t *packed_keys, threadgroup int8_t *packed_values, uint thread_index) {
+  constexpr ushort M = RowsPerTile * QueryHeadsPerKVHead;
+  constexpr bool Quantized = true;
+  static_assert(!Int8Queries, "packed attention uses BF16 queries");
+  constexpr ushort N = SplashKvPageTokens;
+  constexpr ushort D = HeadDim;
+  const bool in_tree = tree.rows != nullptr;
+  uint visible_tokens = committed_tokens + active_rows;
+  uint pages = splash_attention_pages(visible_tokens);
+  uint first_page = 0;
+  if constexpr (Window != 0)
+    first_page = splash_attention_first_page<Window>(
+        splash_attention_window_position(in_tree, tree.anchor, committed_tokens));
+  uint per_split = splash_attention_pages_per_split(pages - first_page, splits);
+  uint page_begin = first_page + split * per_split;
+  if (page_begin >= pages)
+    return;
+  uint page_end = min(pages, page_begin + per_split);
+  static_assert(Quantized || !Int8Queries, "INT8 queries take INT8 keys");
+  using QueryElement = conditional_t<Int8Queries, int8_t, bfloat>;
+  using Score = conditional_t<Int8Queries, int, float>;
+  device QueryElement *queries;
+  float score_scale = splash_attention_scale<HeadDim>();
+  if constexpr (Int8Queries) {
+    queries = reinterpret_cast<device int8_t *>(partials + slot * M * D);
+    score_scale *= splash_attention_query_codes<M, HeadDim>(tile_queries, queries, thread_index);
+  } else {
+    queries = tile_queries;
+  }
+  if (thread_index < M) {
+    row_max[thread_index] = -INFINITY;
+    row_sum[thread_index] = 0.0f;
+  }
+  // A tree row's ancestors and depth, for its softmax lanes.
+  uint ancestors = 0, depth = 0;
+  if (in_tree && thread_index < SplashAttentionLanesPerRow * M) {
+    const SplashTreeRow place =
+        tree.rows[min(thread_index / SplashAttentionLanesPerRow / QueryHeadsPerKVHead, active_rows - 1)];
+    ancestors = place.ancestors;
+    depth = place.depth;
+  }
+  // The query codes are device writes the whole threadgroup reads.
+  threadgroup_barrier(Int8Queries ? mem_flags::mem_threadgroup | mem_flags::mem_device
+                                  : mem_flags::mem_threadgroup);
+
+  threadgroup Score *page_score_tile = reinterpret_cast<threadgroup Score *>(scores);
+  auto qt = tensor(queries, dextents<int, 2>{D, M}, array<int, 2>{1, D});
+  auto st = tensor(page_score_tile, dextents<int, 2>{N, M}, array<int, 2>{1, N});
+  auto pt = tensor(probabilities, dextents<int, 2>{N, M}, array<int, 2>{1, N});
+  auto p0 = pt.slice<N, M>(0, 0);
+  auto key_type = tensor(static_cast<threadgroup int8_t *>(nullptr),
+                         dextents<int, 2>{D, N}, array<int, 2>{1, D});
+  auto value_type = tensor(static_cast<threadgroup int8_t *>(nullptr),
+                           dextents<int, 2>{N, D}, array<int, 2>{1, N});
+  const SplashKvAddressing<KVHeads, HeadDim, CacheElement> addressing(kv, kv_head);
+  auto q0 = qt.template slice<D, M>(0, 0);
+  auto k0 = key_type.template slice<D, N>(0, 0);
+  auto v0 = value_type.template slice<N, D>(0, 0);
+  // QK writes a complete page score tile, the softmax applies an INT8 page's
+  // key scales and PV accumulates the running output.
+  constexpr auto qk_descriptor =
+      matmul2d_descriptor(M, N, D, false, true, false,
+                          matmul2d_descriptor::mode::multiply);
+  constexpr auto pv_descriptor =
+      matmul2d_descriptor(M, D, N, false, true, true,
+                          matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<qk_descriptor, execution_simdgroups<8>> qk;
+  matmul2d<pv_descriptor, execution_simdgroups<8>> pv;
+  auto running = pv.template get_destination_cooperative_tensor<
+      decltype(p0), decltype(v0), float>();
+  // Uniform capacity partitions the logical tile across eight 32-lane groups.
+  // Equality proves no padding; otherwise only valid entries may be accessed.
+  const bool running_full =
+      uint(running.get_capacity()) * (8u * 32u) == uint(M) * D;
+#pragma unroll
+  for (ushort index = 0; index < running.get_capacity(); ++index) {
+    if (running_full || running.is_valid_element(index))
+      running[index] = 0.0f;
+  }
+
+  const SplashAttentionWholePages whole =
+      splash_attention_whole_pages<Window>(committed_tokens, active_rows, in_tree, tree.anchor);
+  for (uint page = page_begin; page < page_end; ++page) {
+    const SplashKvPageTensors<CacheElement> tensors =
+        addressing.page(page_table[page]);
+    uint token_start = page * N;
+    for (uint i = thread_index; i < uint(D) * N; i += 256) {
+      if constexpr (SplashKvTraits<CacheElement>::Key4)
+        packed_keys[i] = int8_t(splash_kv_nibble(tensors.keys, i));
+      else packed_keys[i] = tensors.keys[i];
+      packed_values[i] = int8_t(splash_kv_nibble(tensors.values, i));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    auto kt = tensor(packed_keys, dextents<int, 2>{D, N}, array<int, 2>{1, D});
+    auto vt = tensor(packed_values, dextents<int, 2>{N, D}, array<int, 2>{1, N});
+    device const float *key_scales = tensors.key_scales;
+    device const float *value_scales = tensors.value_scales;
+
+    auto page_scores = qk.template get_destination_cooperative_tensor<
+        decltype(q0), decltype(k0), Score>();
+    // One full-dimension product initializes the score CT through MPP.
+    auto ks = kt.template slice<D, N>(0, 0);
+    qk.run(q0, ks, page_scores);
+    page_scores.store(st.template slice<N, M>(0, 0));
+    if (thread_index == 0)
+      atomic_store_explicit(rescale, 0u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (page >= whole.begin && page < whole.end)
+      splash_attention_page_softmax<QueryHeadsPerKVHead, RowsPerTile, Window, Quantized, false>(
+          page_score_tile, score_scale, probabilities, row_max, row_sum, previous_scale, rescale,
+          reinterpret_cast<device const float4 *>(key_scales),
+          reinterpret_cast<device const float4 *>(value_scales), token_start,
+          visible_tokens, committed_tokens, active_rows, in_tree, tree.anchor, ancestors, depth, thread_index);
+    else
+      splash_attention_page_softmax<QueryHeadsPerKVHead, RowsPerTile, Window, Quantized, true>(
+          page_score_tile, score_scale, probabilities, row_max, row_sum, previous_scale, rescale,
+          reinterpret_cast<device const float4 *>(key_scales),
+          reinterpret_cast<device const float4 *>(value_scales), token_start,
+          visible_tokens, committed_tokens, active_rows, in_tree, tree.anchor, ancestors, depth, thread_index);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (atomic_load_explicit(rescale, memory_order_relaxed)) {
+#pragma unroll
+      for (ushort index = 0; index < running.get_capacity(); ++index) {
+        if (!running_full && !running.is_valid_element(index))
+          continue;
+        auto coordinates = running.get_multidimensional_index(index);
+        running[index] *= previous_scale[coordinates[1]];
+      }
+    }
+    auto vs = vt.template slice<N, D>(0, 0);
+    pv.run(p0, vs, running);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  auto target = tensor(partials + slot * M * D, dextents<int, 2>{D, M},
+                       array<int, 2>{1, D});
+  running.store(target.slice<D, M>(0, 0));
+  if (thread_index < M) {
+    statistics[(slot * M + thread_index) * 2] = row_max[thread_index];
+    statistics[(slot * M + thread_index) * 2 + 1] = row_sum[thread_index];
+  }
+}
+
+
 // The sink of a fused row's query head among its group's, or with none a
 // logit below every score.
 template <uint QueryHeadsPerKVHead> inline float splash_row_sink(uint) { return -INFINITY; }

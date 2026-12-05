@@ -732,9 +732,10 @@ SERVE_OPTIONS = (
         "--kv-format",
         "memory",
         dict(
-            choices=("int8", "bf16"),
+            choices=("int8", "int4", "k8v4", "bf16"),
             default="int8",
-            help="target KV cache storage (default: int8); bf16 uses more memory",
+            help="target KV cache storage (default: int8); int4 compresses keys and values, "
+            "k8v4 keeps keys in int8 and compresses values to int4, bf16 uses more memory",
         ),
         engine=EngineArgument("--kv-format"),
     ),

@@ -16,16 +16,19 @@ namespace splash::kv {
 
 // Selected once for a runtime and its entire page pool. Weight storage is
 // independent of the KV format; requests never change it while serving.
-enum class Format : uint32_t { Int8 = 1, BFloat16 = 2 };
+enum class Format : uint32_t { Int8 = 1, BFloat16 = 2, Int4 = 3, K8V4 = 4 };
 
 [[nodiscard]] constexpr bool validFormat(Format format) noexcept {
-  return format == Format::Int8 || format == Format::BFloat16;
+  return format == Format::Int8 || format == Format::BFloat16 ||
+         format == Format::Int4 || format == Format::K8V4;
 }
 
 [[nodiscard]] constexpr std::string_view formatName(Format format) noexcept {
   switch (format) {
   case Format::Int8: return "int8";
   case Format::BFloat16: return "bf16";
+  case Format::Int4: return "int4";
+  case Format::K8V4: return "k8v4";
   }
   return "invalid";
 }
@@ -37,6 +40,12 @@ enum class Format : uint32_t { Int8 = 1, BFloat16 = 2 };
                             : "q8s8_f32_scale_per_token_head_k_token_major_v_dimension_major";
   case Format::BFloat16:
     return valuesTokenMajor ? "bf16_k_token_major_v_token_major" : "bf16_k_token_major_v_dimension_major";
+  case Format::Int4:
+    return valuesTokenMajor ? "q4s4_f32_scale_per_token_head_k_token_major_v_token_major"
+                            : "q4s4_f32_scale_per_token_head_k_token_major_v_dimension_major";
+  case Format::K8V4:
+    return valuesTokenMajor ? "q8s4_f32_scale_per_token_head_k_token_major_v_token_major"
+                            : "q8s4_f32_scale_per_token_head_k_token_major_v_dimension_major";
   }
   return "invalid";
 }
@@ -165,8 +174,9 @@ enum class Reads : uint8_t { EveryPage, SelectedBlocks };
 // dimension-major values.
 [[nodiscard]] constexpr bool valuesTokenMajorFor(Reads reads) noexcept { return reads == Reads::SelectedBlocks; }
 
-// Physical KV geometry: Page32, either BF16 or per-(token, head) symmetric INT8.
-// Layer and head counts vary by target.
+// Physical KV geometry: Page32, BF16 or symmetric per-(token, head)
+// quantization. INT4 packs two signed elements per byte, low nibble first;
+// K8V4 uses INT8 keys and packed INT4 values. Layer and head counts vary.
 struct Layout final {
   uint32_t attentionLayers = 0;
   uint32_t kvHeads = 0;
@@ -197,6 +207,7 @@ struct Layout final {
   // block's one page, so a windowed layout has none.
   [[nodiscard]] constexpr bool valid() const noexcept {
     return attentionLayers && kvHeads && headDimension && validFormat(format) &&
+           ((format != Format::Int4 && format != Format::K8V4) || headDimension % 2 == 0) &&
            !windowTokens == !windowedLayers &&
            (attentionLayers >= 64 || !(windowedLayers >> attentionLayers)) &&
            static_cast<uint32_t>(std::popcount(windowedLayers)) < attentionLayers &&
@@ -255,24 +266,35 @@ struct Layout final {
     return (windowTokens + kPageTokens - 1) / kPageTokens;
   }
   [[nodiscard]] constexpr uint32_t elementsPerScale() const noexcept {
-    return format == Format::Int8 ? headDimension : 0;
+    return format != Format::BFloat16 ? headDimension : 0;
   }
   [[nodiscard]] constexpr uint64_t elementsPerLayerPage() const noexcept {
     return uint64_t{kPageTokens} * kvHeads * headDimension;
   }
   [[nodiscard]] constexpr uint64_t scalesPerTensorLayerPage() const noexcept {
-    return format == Format::Int8 ? uint64_t{kPageTokens} * kvHeads : 0;
+    return format != Format::BFloat16 ? uint64_t{kPageTokens} * kvHeads : 0;
   }
-  // Keys and values share one data and one scale geometry per layer page.
-  [[nodiscard]] constexpr uint64_t dataBytesPerLayerPage() const noexcept {
-    return elementsPerLayerPage() * (format == Format::Int8 ? 1 : 2);
+  // Four separate slabs: K8V4 has one byte per key and two values per byte.
+  [[nodiscard]] constexpr uint64_t dataBytesPerLayerPageK() const noexcept {
+    return format == Format::Int4 ? elementsPerLayerPage() / 2 :
+           elementsPerLayerPage() * (format == Format::BFloat16 ? 2 : 1);
   }
-  [[nodiscard]] constexpr uint64_t scaleBytesPerLayerPage() const noexcept {
+  [[nodiscard]] constexpr uint64_t dataBytesPerLayerPageV() const noexcept {
+    return format == Format::Int4 || format == Format::K8V4 ? elementsPerLayerPage() / 2 :
+           dataBytesPerLayerPageK();
+  }
+  [[nodiscard]] constexpr uint64_t scaleBytesPerLayerPageK() const noexcept {
     return scalesPerTensorLayerPage() * sizeof(float);
   }
-  // The K/V bytes of one layer's page; the index bytes are apart.
+  [[nodiscard]] constexpr uint64_t scaleBytesPerLayerPageV() const noexcept {
+    return scaleBytesPerLayerPageK();
+  }
+  // Compatibility queries describe the key tensor.
+  [[nodiscard]] constexpr uint64_t dataBytesPerLayerPage() const noexcept { return dataBytesPerLayerPageK(); }
+  [[nodiscard]] constexpr uint64_t scaleBytesPerLayerPage() const noexcept { return scaleBytesPerLayerPageK(); }
   [[nodiscard]] constexpr uint64_t bytesPerLayerPage() const noexcept {
-    return 2 * (dataBytesPerLayerPage() + scaleBytesPerLayerPage());
+    return dataBytesPerLayerPageK() + scaleBytesPerLayerPageK() +
+           dataBytesPerLayerPageV() + scaleBytesPerLayerPageV();
   }
   [[nodiscard]] constexpr uint64_t indexBytesPerLayerPage() const noexcept {
     return uint64_t{kPageTokens} / SPLASH_ATTENTION_BLOCK_TOKENS * indexDimension * 2;
@@ -306,10 +328,12 @@ struct Layout final {
   // needs only 1 or 2 pages, or 32 with a 128-wide index. This is
   // allocation geometry only; prefix matching remains Page32 in both cases.
   [[nodiscard]] constexpr uint32_t extentAlignmentPages() const noexcept {
-    uint64_t pages = format == Format::BFloat16
-                         ? detail::pagesForAlignedRegion(dataBytesPerLayerPage())
-                         : detail::lcm(detail::pagesForAlignedRegion(dataBytesPerLayerPage()),
-                                       detail::pagesForAlignedRegion(scaleBytesPerLayerPage()));
+    uint64_t pages = detail::lcm(detail::pagesForAlignedRegion(dataBytesPerLayerPageK()),
+                                 detail::pagesForAlignedRegion(dataBytesPerLayerPageV()));
+    if (scaleBytesPerLayerPageK())
+      pages = detail::lcm(pages, detail::pagesForAlignedRegion(scaleBytesPerLayerPageK()));
+    if (scaleBytesPerLayerPageV())
+      pages = detail::lcm(pages, detail::pagesForAlignedRegion(scaleBytesPerLayerPageV()));
     if (indexDimension)
       pages = detail::lcm(pages, detail::pagesForAlignedRegion(indexBytesPerLayerPage()));
     return static_cast<uint32_t>(pages);

@@ -143,9 +143,11 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
     const std::string_view option(argv[next]);
     const std::string_view value(next + 1 < argc ? argv[next + 1] : "");
     if (option == "--kv-format") {
-      if (value != "int8" && value != "bf16")
-        throw UsageError("--kv-format requires int8 or bf16");
-      result.kvFormat = value == "int8" ? kv::Format::Int8 : kv::Format::BFloat16;
+      if (value == "int8") result.kvFormat = kv::Format::Int8;
+      else if (value == "int4") result.kvFormat = kv::Format::Int4;
+      else if (value == "k8v4") result.kvFormat = kv::Format::K8V4;
+      else if (value == "bf16") result.kvFormat = kv::Format::BFloat16;
+      else throw UsageError("--kv-format requires int8, int4, k8v4 or bf16");
     } else if (option == "--state-format") {
       if (value != "fp32" && value != "bf16")
         throw UsageError("--state-format requires fp32 or bf16");

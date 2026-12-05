@@ -28,7 +28,7 @@
 "field.language_only" = "仅文本";
 "help.language_only" = "跳过视觉塔，忽略图片输入。";
 "field.kv" = "KV 缓存精度";
-"help.kv" = "精度越低，同样的内存能容纳越长的上下文。";
+"help.kv" = "低精度可节省内存，但可能降低回答质量，尤其是 4 位。";
 "kv.int8" = "8 位";
 "kv.int4" = "4 位";
 "kv.k8v4" = "8/4 位";

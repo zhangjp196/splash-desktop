@@ -31,11 +31,17 @@ inline void splash_path_commit_phase(device const SplashKvPage *page_table, uint
     const uint source_place = from % SplashKvPageTokens, target_place = to % SplashKvPageTokens;
     const SplashKvPageTensors<CacheElement> source = addressing.page(page_table[from / SplashKvPageTokens]);
     const SplashKvPageTensors<CacheElement> target = addressing.page(page_table[to / SplashKvPageTokens]);
-    target.keys[splash_kv_key_index<KVHeads, HeadDim>(0, 0, target_place, dimension)] =
-        source.keys[splash_kv_key_index<KVHeads, HeadDim>(0, 0, source_place, dimension)];
-    target.values[splash_kv_value_index<KVHeads, HeadDim, ValuesTokenMajor>(0, 0, target_place, dimension)] =
-        source.values[splash_kv_value_index<KVHeads, HeadDim, ValuesTokenMajor>(0, 0, source_place, dimension)];
-    if constexpr (is_same<CacheElement, int8_t>::value) {
+    const ulong sk = splash_kv_key_index<KVHeads, HeadDim>(0, 0, source_place, dimension);
+    const ulong tk = splash_kv_key_index<KVHeads, HeadDim>(0, 0, target_place, dimension);
+    const ulong sv = splash_kv_value_index<KVHeads, HeadDim, ValuesTokenMajor>(0, 0, source_place, dimension);
+    const ulong tv = splash_kv_value_index<KVHeads, HeadDim, ValuesTokenMajor>(0, 0, target_place, dimension);
+    if constexpr (SplashKvTraits<CacheElement>::Key4)
+      splash_kv_store_nibble(target.keys, tk, splash_kv_nibble(source.keys, sk));
+    else target.keys[tk] = source.keys[sk];
+    if constexpr (SplashKvTraits<CacheElement>::Value4)
+      splash_kv_store_nibble(target.values, tv, splash_kv_nibble(source.values, sv));
+    else target.values[tv] = source.values[sv];
+    if constexpr (SplashKvTraits<CacheElement>::Quantized) {
       if (dimension == 0) {
         target.key_scales[splash_q8_scale_index<KVHeads>(0, 0, target_place)] =
             source.key_scales[splash_q8_scale_index<KVHeads>(0, 0, source_place)];
@@ -43,6 +49,8 @@ inline void splash_path_commit_phase(device const SplashKvPage *page_table, uint
             source.value_scales[splash_q8_scale_index<KVHeads>(0, 0, source_place)];
       }
     }
+    // A later depth can read a slot written by this depth.
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
   }
 }
 
@@ -62,6 +70,6 @@ inline void splash_path_commit_phase(device const SplashKvPage *page_table, uint
     splash_path_commit_phase<Heads, HeadDim, CacheElement, ValuesTokenMajor>(                                    \
         SPLASH_LANE_BINDING(lane, page_table0, page_table1, page_table2, page_table3, page_table4, page_table5, page_table6, page_table7), paths[lane],              \
         params.committed_tokens[lane],                                                                           \
-        splash_kv_layer(params.extent_pages, Bytes::Data, Bytes::Scale, group.x / Heads), group.x % Heads,       \
+        splash_kv_layer(params.extent_pages, Bytes::Data, Bytes::Scale, Bytes::ValueData, Bytes::Scale, group.x / Heads), group.x % Heads, \
         thread_index);                                                                                           \
   }

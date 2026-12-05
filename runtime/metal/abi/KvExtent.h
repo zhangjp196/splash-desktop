@@ -49,6 +49,18 @@ inline uint32_t splash_kv_page_bytes(uint32_t data_bytes, uint32_t scale_bytes,
   return tensor % 2 ? scale_bytes : data_bytes;
 }
 
+// The separate K/V runs allow mixed precision pages (K8V4).
+inline uint32_t splash_kv_tensor_bytes(uint32_t k_data, uint32_t k_scale,
+                                       uint32_t v_data, uint32_t v_scale, uint32_t tensor) {
+  switch (tensor) {
+  case SPLASH_KV_KEYS: return k_data;
+  case SPLASH_KV_KEY_SCALES: return k_scale;
+  case SPLASH_KV_VALUES: return v_data;
+  case SPLASH_KV_VALUE_SCALES: return v_scale;
+  default: return 0;
+  }
+}
+
 // Where one element of one KV head sits in a page's slab of a tensor, in
 // elements, for `token` of the page's SPLASH_TARGET_KV_BLOCK_TOKENS, in heads
 // of head_dimension dimensions: keys token-major, values dimension-major, and
@@ -77,15 +89,24 @@ inline uint64_t splash_kv_scale_element(uint32_t head, uint32_t token) {
 // Every extent of a pool holds extent_pages pages. Per attention layer a
 // region holds the keys of every page, then their key scales, values and
 // value scales.
+inline uint64_t splash_kv_offset(uint32_t extent_pages, uint32_t k_data, uint32_t k_scale,
+                                 uint32_t v_data, uint32_t v_scale, uint32_t layer,
+                                 uint32_t tensor, uint32_t index) {
+  const uint64_t region = uint64_t(layer) * extent_pages *
+                          (uint64_t(k_data) + k_scale + v_data + v_scale);
+  const uint64_t before = tensor == SPLASH_KV_KEYS ? 0 :
+                          tensor == SPLASH_KV_KEY_SCALES ? k_data :
+                          tensor == SPLASH_KV_VALUES ? uint64_t(k_data) + k_scale :
+                          uint64_t(k_data) + k_scale + v_data;
+  return region + extent_pages * before + uint64_t(index) *
+         splash_kv_tensor_bytes(k_data, k_scale, v_data, v_scale, tensor);
+}
+
 inline uint64_t splash_kv_offset(uint32_t extent_pages, uint32_t data_bytes,
                                  uint32_t scale_bytes, uint32_t layer,
                                  uint32_t tensor, uint32_t index) {
-  const uint64_t region =
-      uint64_t(layer) * extent_pages * 2 * (uint64_t(data_bytes) + scale_bytes);
-  const uint64_t before =
-      (tensor + 1) / 2 * uint64_t(data_bytes) + tensor / 2 * uint64_t(scale_bytes);
-  return region + extent_pages * before +
-         uint64_t(index) * splash_kv_page_bytes(data_bytes, scale_bytes, tensor);
+  return splash_kv_offset(extent_pages, data_bytes, scale_bytes, data_bytes, scale_bytes,
+                          layer, tensor, index);
 }
 
 // Where one attention layer sits in every extent of a pool: its region
@@ -102,6 +123,13 @@ inline SplashKvLayer splash_kv_layer(uint32_t extent_pages, uint32_t data_bytes,
                                      uint32_t scale_bytes, uint32_t layer) {
   return {extent_pages, uint32_t(splash_kv_offset(extent_pages, data_bytes, scale_bytes,
                                                   layer, SPLASH_KV_KEYS, 0))};
+}
+
+inline SplashKvLayer splash_kv_layer(uint32_t extent_pages, uint32_t k_data,
+                                     uint32_t k_scale, uint32_t v_data,
+                                     uint32_t v_scale, uint32_t layer) {
+  return {extent_pages, uint32_t(splash_kv_offset(extent_pages, k_data, k_scale,
+                                                  v_data, v_scale, layer, SPLASH_KV_KEYS, 0))};
 }
 
 // The entry of the page at `index` of the extent whose GPU address is

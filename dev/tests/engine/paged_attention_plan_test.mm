@@ -103,7 +103,9 @@ std::string pipelineName(bool split, uint32_t queryHeads, kv::Layout layout) {
   const std::string suffix = layout.kvHeads == 4 ? "" : "_kv" + std::to_string(layout.kvHeads) + "_g" +
                                                             std::to_string(queryHeads / layout.kvHeads) +
                                                             (sparse ? "_vt" : "");
-  const std::string format = layout.format == kv::Format::Int8 ? "q8_" : "bf16_";
+  const std::string format = layout.format == kv::Format::Int8 ? "q8_"
+                           : layout.format == kv::Format::Int4 ? "q4_"
+                           : layout.format == kv::Format::K8V4 ? "k8v4_" : "bf16_";
   return "attention_" + (split ? format + (sparse ? "sparse" : "split") : std::string(sparse ? "sparse_reduce" : "reduce")) +
          suffix;
 }
@@ -111,7 +113,9 @@ std::string pipelineName(bool split, uint32_t queryHeads, kv::Layout layout) {
 // The split that reads a sparse layout's listed blocks where their locations
 // name (ops::AttentionBlocks::locations).
 std::string locatedSplitName(uint32_t queryHeads, kv::Layout layout) {
-  return std::string("attention_") + (layout.format == kv::Format::Int8 ? "q8" : "bf16") + "_sparse_located_kv" +
+  const char *format = layout.format == kv::Format::Int8 ? "q8" : layout.format == kv::Format::Int4 ? "q4"
+                     : layout.format == kv::Format::K8V4 ? "k8v4" : "bf16";
+  return std::string("attention_") + format + "_sparse_located_kv" +
          std::to_string(layout.kvHeads) + "_g" + std::to_string(queryHeads / layout.kvHeads) + "_vt";
 }
 
@@ -367,14 +371,27 @@ struct Case final {
 
   uint32_t page(uint32_t lane, uint32_t token) const { return pages[lane][token / 32]; }
 
+  static bool packedTensor(kv::Format format, bool value) {
+    return format == kv::Format::Int4 || (format == kv::Format::K8V4 && value);
+  }
+  static int code(const uint8_t *data, uint64_t index) {
+    const int nibble = (data[index / 2] >> (4 * (index % 2))) & 15;
+    return nibble < 8 ? nibble : nibble - 16;
+  }
+  static void put(uint8_t *data, uint64_t index, int value) {
+    const unsigned shift = unsigned(index % 2) * 4;
+    data[index / 2] = uint8_t((data[index / 2] & ~(15U << shift)) | ((unsigned(value) & 15) << shift));
+  }
+
   float key(uint32_t lane, uint32_t head, uint32_t token, uint32_t dimension) const {
     const uint32_t id = page(lane, token);
     const uint64_t index = splash_kv_key_element(head, token % 32, dimension);
     const uint64_t scale = splash_kv_scale_element(head, token % 32);
     if (layout.format == kv::Format::BFloat16)
       return bf16ToFloat(pool.slab<uint16_t>(kLayer, SPLASH_KV_KEYS, id)[index]);
-    return pool.slab<int8_t>(kLayer, SPLASH_KV_KEYS, id)[index] *
-           pool.slab<float>(kLayer, SPLASH_KV_KEY_SCALES, id)[scale];
+    const int q = packedTensor(layout.format, false) ? code(pool.slab<uint8_t>(kLayer, SPLASH_KV_KEYS, id), index)
+                                                : pool.slab<int8_t>(kLayer, SPLASH_KV_KEYS, id)[index];
+    return q * pool.slab<float>(kLayer, SPLASH_KV_KEY_SCALES, id)[scale];
   }
 
   float value(uint32_t lane, uint32_t head, uint32_t token, uint32_t dimension) const {
@@ -383,8 +400,9 @@ struct Case final {
     const uint64_t scale = splash_kv_scale_element(head, token % 32);
     if (layout.format == kv::Format::BFloat16)
       return bf16ToFloat(pool.slab<uint16_t>(kLayer, SPLASH_KV_VALUES, id)[index]);
-    return pool.slab<int8_t>(kLayer, SPLASH_KV_VALUES, id)[index] *
-           pool.slab<float>(kLayer, SPLASH_KV_VALUE_SCALES, id)[scale];
+    const int q = packedTensor(layout.format, true) ? code(pool.slab<uint8_t>(kLayer, SPLASH_KV_VALUES, id), index)
+                                               : pool.slab<int8_t>(kLayer, SPLASH_KV_VALUES, id)[index];
+    return q * pool.slab<float>(kLayer, SPLASH_KV_VALUE_SCALES, id)[scale];
   }
 };
 
@@ -446,13 +464,17 @@ Case makeCase(metal::MetalBackend &backend, uint32_t queryHeads, kv::Layout layo
   data.queries = allocate(backend, staged * (queryHeads / layout.kvHeads) * 256 * 2);
   for (uint32_t lane = 0; lane < data.lanes; ++lane) {
     const uint32_t seed = data.seeds[lane];
-    for (uint32_t token = 0; token < data.stores[lane].committed_tokens; ++token) {
+    // Packed-format sparse cases seed both history and current rows on the
+    // CPU; attention still runs through the production sparse kernels.
+    const bool packedFormat = layout.format == kv::Format::Int4 || layout.format == kv::Format::K8V4;
+    const uint32_t seeded = data.stores[lane].committed_tokens + (packedFormat ? data.rows[lane] : 0);
+    for (uint32_t token = 0; token < seeded; ++token) {
       const uint32_t id = data.page(lane, token);
       for (uint32_t head = 0; head < layout.kvHeads; ++head) {
         const uint64_t slot = splash_kv_scale_element(head, token % 32);
         // INT8 scales differ from token to token, so that a scale read at
         // another token's place shows.
-        if (layout.format == kv::Format::Int8) {
+        if (layout.format != kv::Format::BFloat16) {
           data.pool.slab<float>(kLayer, SPLASH_KV_KEY_SCALES, id)[slot] = 0.006f * (1 + float((token + head) % 9) / 16);
           data.pool.slab<float>(kLayer, SPLASH_KV_VALUE_SCALES, id)[slot] =
               0.007f * (1 + float((token * 5 + head) % 11) / 16);
@@ -463,9 +485,13 @@ Case makeCase(metal::MetalBackend &backend, uint32_t queryHeads, kv::Layout layo
               int((token * 53 + head * 79 + dimension * 29 + token * dimension * 5 + seed * 19) % 255) - 127;
           const uint64_t keyIndex = splash_kv_key_element(head, token % 32, dimension);
           const uint64_t valueIndex = data.pool.valueElement(head, token % 32, dimension);
-          if (layout.format == kv::Format::Int8) {
-            data.pool.slab<int8_t>(kLayer, SPLASH_KV_KEYS, id)[keyIndex] = key;
-            data.pool.slab<int8_t>(kLayer, SPLASH_KV_VALUES, id)[valueIndex] = value;
+          if (layout.format != kv::Format::BFloat16) {
+            if (Case::packedTensor(layout.format, false))
+              Case::put(data.pool.slab<uint8_t>(kLayer, SPLASH_KV_KEYS, id), keyIndex, key / 18);
+            else data.pool.slab<int8_t>(kLayer, SPLASH_KV_KEYS, id)[keyIndex] = key;
+            if (Case::packedTensor(layout.format, true))
+              Case::put(data.pool.slab<uint8_t>(kLayer, SPLASH_KV_VALUES, id), valueIndex, value / 18);
+            else data.pool.slab<int8_t>(kLayer, SPLASH_KV_VALUES, id)[valueIndex] = value;
           } else {
             data.pool.slab<uint16_t>(kLayer, SPLASH_KV_KEYS, id)[keyIndex] = floatToBf16(key * 0.006f);
             data.pool.slab<uint16_t>(kLayer, SPLASH_KV_VALUES, id)[valueIndex] = floatToBf16(value * 0.007f);
@@ -659,6 +685,7 @@ void checkBf16Store(const Case &data, const std::vector<std::vector<std::byte>> 
 
 // The case's staged K/V into its pages, as the q/k projection stores rows.
 void addStore(metal::CommandGraph &graph, const Case &data) {
+  if (data.layout.format == kv::Format::Int4 || data.layout.format == kv::Format::K8V4) return;
   test::addStagedStore(graph, data.layer, data.keys, data.values, std::span(data.tables).first(data.lanes),
                        data.sequences(), data.attentionRows(), data.layout);
 }
@@ -774,7 +801,9 @@ std::vector<uint16_t> run(metal::MetalBackend &backend, Case &data, const Run &h
   const size_t attention = graph.dispatches().size();
   (void)ops::PagedAttention::addAttention(graph, plan, data.queries, partials, statistics, data.sequences(), histories,
                                           command, outputRows);
-  require(how.stage || attention == first + 1, "the case's store should encode one dispatch before the attention");
+  const bool cpuSeeded = data.layout.format == kv::Format::Int4 || data.layout.format == kv::Format::K8V4;
+  require(how.stage || attention == first + (cpuSeeded ? 0 : 1),
+          "the case's store encoded an unexpected number of dispatches");
   // Each planned dispatch runs as a dispatch per run of its sequences that
   // read their layer in one placement (SplashAttentionParams::kv): a split and
   // a reduce each, on the planned dispatch's partial slots.
@@ -996,6 +1025,7 @@ void checkLocations(metal::MetalBackend &backend, uint32_t heads, kv::Layout lay
   auto data = makeCase(backend, heads, layout, lanesOf(3, kLaneRows, 1023));
   setQsaMasks(data);
   const std::vector<uint16_t> baseline = run(backend, data);
+  checkReference(data, baseline);
   std::optional<HostKvExtents> cache;
   metal::MetalBuffer locations, cacheTable;
   std::vector<uint32_t> slots;
@@ -1610,8 +1640,10 @@ void stageEncoding(metal::MetalBackend &backend) {
     std::memcpy(&params, stage.bytes[0].data, sizeof(params));
     require(params.pool.extent_pages == pool.extent_pages && params.pool.offset == pool.offset &&
                 params.staged.extent_pages == staged.extent_pages && params.staged.offset == staged.offset &&
-                params.first_page == firstPage && params.data_bytes == layout.dataBytesPerLayerPage() &&
-                params.scale_bytes == layout.scaleBytesPerLayerPage(),
+                params.first_page == firstPage && params.key_data_bytes == layout.dataBytesPerLayerPageK() &&
+                params.key_scale_bytes == layout.scaleBytesPerLayerPageK() &&
+                params.value_data_bytes == layout.dataBytesPerLayerPageV() &&
+                params.value_scale_bytes == layout.scaleBytesPerLayerPageV(),
             "a stage's parameters do not place its layers, its first page and its tensors' bytes");
     const uint64_t tableBytes = (firstPage + pages) * sizeof(SplashKvPage);
     test::requireExtents(backend,
@@ -2114,7 +2146,7 @@ void checkPathCommit(metal::MetalBackend &backend, kv::Layout layout) {
   for (uint32_t extent = 0; extent < pool.extentCount(); ++extent)
     expected.emplace_back(pool.bytes(extent).begin(), pool.bytes(extent).end());
   // The host's moves, from the bytes before them, into `expected`.
-  const uint64_t element = layout.format == kv::Format::Int8 ? 1 : 2;
+  const uint64_t element = layout.format == kv::Format::BFloat16 ? 2 : 1;
   const auto at = [&](std::vector<std::vector<std::byte>> &bytes, uint32_t lane, uint32_t layer, uint32_t tensor,
                       uint32_t token, uint64_t offset) -> std::byte * {
     const uint32_t page = pages[lane][token / kv::kPageTokens];
@@ -2132,19 +2164,28 @@ void checkPathCommit(metal::MetalBackend &backend, kv::Layout layout) {
       for (uint32_t layer = 0; layer < layout.attentionLayers; ++layer)
         for (uint32_t head = 0; head < layout.kvHeads; ++head) {
           for (uint32_t dimension = 0; dimension < layout.headDimension; ++dimension) {
-            const uint64_t key = splash_kv_key_element(head, 0, dimension, layout.headDimension) * element;
-            std::copy_n(at(source, lane, layer, SPLASH_KV_KEYS, from,
-                           key + uint64_t{from % kv::kPageTokens} * layout.headDimension * element),
-                        element,
-                        at(expected, lane, layer, SPLASH_KV_KEYS, to,
-                           key + uint64_t{to % kv::kPageTokens} * layout.headDimension * element));
-            std::copy_n(at(source, lane, layer, SPLASH_KV_VALUES, from,
-                           pool.valueElement(head, from % kv::kPageTokens, dimension) * element),
-                        element,
-                        at(expected, lane, layer, SPLASH_KV_VALUES, to,
-                           pool.valueElement(head, to % kv::kPageTokens, dimension) * element));
+            for (const uint32_t tensor : {SPLASH_KV_KEYS, SPLASH_KV_VALUES}) {
+              const auto index = [&](uint32_t token) {
+                return tensor == SPLASH_KV_KEYS
+                           ? splash_kv_key_element(head, token % kv::kPageTokens, dimension, layout.headDimension)
+                           : pool.valueElement(head, token % kv::kPageTokens, dimension);
+              };
+              const bool packed = layout.format == kv::Format::Int4 ||
+                                  (layout.format == kv::Format::K8V4 && tensor == SPLASH_KV_VALUES);
+              const auto fromIndex = index(from), toIndex = index(to);
+              if (packed) {
+                const auto src = std::to_integer<uint8_t>(*at(source, lane, layer, tensor, from, fromIndex / 2));
+                auto *dst = at(expected, lane, layer, tensor, to, toIndex / 2);
+                const unsigned shift = unsigned(toIndex % 2) * 4;
+                const uint8_t nibble = (src >> (unsigned(fromIndex % 2) * 4)) & 15;
+                *dst = std::byte((std::to_integer<uint8_t>(*dst) & ~(15U << shift)) | (nibble << shift));
+              } else {
+                std::copy_n(at(source, lane, layer, tensor, from, fromIndex * element), element,
+                            at(expected, lane, layer, tensor, to, toIndex * element));
+              }
+            }
           }
-          if (layout.format == kv::Format::Int8)
+          if (layout.format != kv::Format::BFloat16)
             for (const uint32_t tensor : {SPLASH_KV_KEY_SCALES, SPLASH_KV_VALUE_SCALES})
               std::copy_n(at(source, lane, layer, tensor, from,
                              splash_kv_scale_element(head, from % kv::kPageTokens) * sizeof(float)),
@@ -2247,7 +2288,7 @@ int main(int argc, char **argv) {
     }
     metal::MetalBackend backend(argv[1]);
     checkBf16StoreEdges(backend);
-    for (auto format : {kv::Format::Int8, kv::Format::BFloat16})
+    for (auto format : {kv::Format::Int8, kv::Format::BFloat16, kv::Format::Int4, kv::Format::K8V4})
       for (const kv::Layout layout :
            {kv::Layout{.attentionLayers = 1, .kvHeads = 4, .headDimension = 256},
             kv::Layout{.attentionLayers = 1, .kvHeads = 2, .headDimension = 256},
@@ -2308,6 +2349,16 @@ int main(int argc, char **argv) {
       return 0;
     }
     require(argc == 2, "usage: paged-attention-plan [METALLIB [--long]]");
+    for (const auto format : {kv::Format::Int4, kv::Format::K8V4})
+      for (const Geometry geometry : kGeometries) {
+        const auto layout = geometry.layout(format);
+        if (!selectsBlocks(layout)) continue;
+        const std::array chunk{Lane{37, 31, 0}};
+        auto data = makeCase(backend, geometry.queryHeads, layout, chunk);
+        setQsaMasks(data);
+        checkReference(data, run(backend, data));
+        checkLocations(backend, geometry.queryHeads, layout);
+      }
     for (auto format : {kv::Format::Int8, kv::Format::BFloat16})
       for (const Geometry geometry : kGeometries) {
         const uint32_t heads = geometry.queryHeads;

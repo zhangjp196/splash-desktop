@@ -24,7 +24,8 @@ inline void splash_attention_split_phase(
     device const SplashTreeRow *tree, device const SplashLaneRows *layout, constant SplashAttentionParams &params,
     threadgroup float *scores, threadgroup bfloat *probabilities,
     threadgroup float *row_max, threadgroup float *row_sum, threadgroup float *previous_scale,
-    threadgroup atomic_uint *rescale, uint3 group, uint thread_index) {
+    threadgroup atomic_uint *rescale, threadgroup int8_t *packed_keys, threadgroup int8_t *packed_values,
+    uint3 group, uint thread_index) {
   constexpr uint Parts = SPLASH_ATTENTION_TILE_PARTS(QueryHeadsPerKVHead);
   const uint split = group.z;
   const uint kv_head = group.x / Parts;
@@ -38,7 +39,15 @@ inline void splash_attention_split_phase(
           group.x % Parts, sequence.split_count);
   if (!tile.active || split >= tile.splits)
     return;
-  splash_paged_attention_tile<KVHeads, QueryHeadsPerKVHead, SPLASH_ATTENTION_TILE_ROWS / Parts, HeadDim, Window,
+  if constexpr (SplashKvTraits<CacheElement>::Value4)
+    splash_paged_attention_packed_tile<KVHeads, QueryHeadsPerKVHead, SPLASH_ATTENTION_TILE_ROWS / Parts, HeadDim, Window,
+                              CacheElement, Int8Queries>(
+      queries + tile.offset, SPLASH_LANE_BINDING(s, page_table0, page_table1, page_table2, page_table3, page_table4, page_table5, page_table6, page_table7),
+      params.kv, kv_head, tile.first_position, tile.active_rows, tile.splits, split, partials, statistics,
+      tile.first_slot + split, scores, probabilities, row_max, row_sum, previous_scale, rescale,
+      splash_attention_tree(params, sequence, rows, tree, tile.first_position), packed_keys, packed_values, thread_index);
+  else
+    splash_paged_attention_tile<KVHeads, QueryHeadsPerKVHead, SPLASH_ATTENTION_TILE_ROWS / Parts, HeadDim, Window,
                               CacheElement, Int8Queries>(
       queries + tile.offset, SPLASH_LANE_BINDING(s, page_table0, page_table1, page_table2, page_table3, page_table4, page_table5, page_table6, page_table7),
       params.kv, kv_head, tile.first_position, tile.active_rows, tile.splits, split, partials, statistics,
@@ -101,9 +110,11 @@ inline void splash_attention_reduce_phase(
     threadgroup float row_sum[M];                                                                             \
     threadgroup float previous_scale[M];                                                                      \
     threadgroup atomic_uint rescale;                                                                          \
+    threadgroup int8_t packed_keys[SplashKvTraits<CacheElement>::Value4 ? HeadDim * N : 1];                   \
+    threadgroup int8_t packed_values[SplashKvTraits<CacheElement>::Value4 ? HeadDim * N : 1];                 \
     splash_attention_split_phase<Heads, Group, HeadDim, Window, CacheElement, Int8Queries>(                   \
         queries, partials, statistics, page_table0, page_table1, page_table2, page_table3, page_table4, page_table5, page_table6, page_table7, tree, layout,     \
-        params, scores, probabilities, row_max, row_sum, previous_scale, &rescale, group, thread_index);      \
+        params, scores, probabilities, row_max, row_sum, previous_scale, &rescale, packed_keys, packed_values, group, thread_index); \
   }
 
 PAGED_ATTENTION_SPLIT(attention_q8_split, 4, 6, 256, 0, int8_t, false)
@@ -126,6 +137,15 @@ PAGED_ATTENTION_SPLIT(attention_bf16_split_kv2_g8, 2, 8, 256, 0, bfloat, false)
 PAGED_ATTENTION_SPLIT(attention_bf16_split_kv2_g16, 2, 16, 256, 0, bfloat, false)
 PAGED_ATTENTION_SPLIT(attention_bf16_split_kv4_g8_d128, 4, 8, 128, 0, bfloat, false)
 PAGED_ATTENTION_SPLIT(attention_bf16_split_kv4_g8_d128_w512, 4, 8, 128, 512, bfloat, false)
+#define PACKED_SPLITS(Prefix, Type) \
+  PAGED_ATTENTION_SPLIT(attention_##Prefix##_split, 4, 6, 256, 0, Type, false) \
+  PAGED_ATTENTION_SPLIT(attention_##Prefix##_split_kv2_g8, 2, 8, 256, 0, Type, false) \
+  PAGED_ATTENTION_SPLIT(attention_##Prefix##_split_kv2_g16, 2, 16, 256, 0, Type, false) \
+  PAGED_ATTENTION_SPLIT(attention_##Prefix##_split_kv4_g8_d128, 4, 8, 128, 0, Type, false) \
+  PAGED_ATTENTION_SPLIT(attention_##Prefix##_split_kv4_g8_d128_w512, 4, 8, 128, 512, Type, false)
+PACKED_SPLITS(q4, SplashKvInt4)
+PACKED_SPLITS(k8v4, SplashKvK8V4)
+#undef PACKED_SPLITS
 #undef PAGED_ATTENTION_SPLIT
 
 // Bindings: the partials and statistics, the projection's packed rows (a

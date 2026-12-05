@@ -127,6 +127,8 @@ void testServerCommandLines(const char *path) {
          read.persistentCache = true;
          read.cacheRoot = "/srv/cache";
        }},
+      {"int4", [](NativeArguments &read) { read.kvFormat = kv::Format::Int4; }},
+      {"k8v4", [](NativeArguments &read) { read.kvFormat = kv::Format::K8V4; }},
       {"bf16", [](NativeArguments &read) { read.kvFormat = kv::Format::BFloat16; }},
       {"disk_bf16",
        [](NativeArguments &read) {
@@ -290,10 +292,13 @@ void testRefusals() {
     rejects([&] { static_cast<void>(parse(model, arguments)); }, expected,
             "the engine read a command line it must refuse");
   };
+  require(parse(model, {"auto", "auto", "--kv-format", "int4"}).kvFormat == kv::Format::Int4 &&
+              parse(model, {"auto", "auto", "--kv-format", "k8v4"}).kvFormat == kv::Format::K8V4,
+          "four-bit KV formats did not reach the engine");
   refuses({"auto", "auto", "--kv-format", "fp16"},
-          "--kv-format requires int8 or bf16");
+          "--kv-format requires int8, int4, k8v4 or bf16");
   // An option's missing value fails its check.
-  refuses({"auto", "auto", "--kv-format"}, "--kv-format requires int8 or bf16");
+  refuses({"auto", "auto", "--kv-format"}, "--kv-format requires int8, int4, k8v4 or bf16");
   refuses({"auto", "auto", "--state-format", "fp16"},
           "--state-format requires fp32 or bf16");
   refuses({"auto", "auto", "--state-format"}, "--state-format requires fp32 or bf16");
