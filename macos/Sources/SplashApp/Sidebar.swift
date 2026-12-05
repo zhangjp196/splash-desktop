@@ -180,22 +180,6 @@ private struct ServerControls: View {
                 Spacer(minLength: 4)
             }
 
-            HStack(spacing: 0) {
-                rateCell(
-                    L10n.string("sidebar.input_speed"),
-                    model.phase == .ready && model.live.updated ? model.live.prefillTokensPerSecond : nil,
-                    SplashPalette.cyan
-                )
-                Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1, height: 28)
-                rateCell(
-                    L10n.string("sidebar.output_speed"),
-                    model.phase == .ready && model.live.updated ? model.live.decodeTokensPerSecond : nil,
-                    SplashPalette.blue
-                )
-            }
-            .padding(.vertical, 6)
-            .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-
             if model.isRunning {
                 Button(role: .destructive) {
                     model.stop()
@@ -253,29 +237,6 @@ private struct ServerControls: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
         .animation(.easeOut(duration: 0.2), value: model.phase)
-    }
-
-    private func rateCell(_ title: String, _ value: Double?, _ tint: Color) -> some View {
-        VStack(spacing: 2) {
-            // The label keeps the language's own casing: a Chinese label
-            // uppercased turns its unit into shouting Latin, and at this size
-            // the glyphs look cut.
-            Text(title)
-                .font(.system(size: 8.5, weight: .semibold))
-                .tracking(0.1)
-                .foregroundStyle(SplashPalette.sidebarMuted)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(value.map { String(format: "%.1f", $0) } ?? "—")
-                .font(.system(size: 14, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(tint)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .padding(.vertical, 2)
-        .frame(maxWidth: .infinity)
     }
 
     private func powerLabel(_ title: String, systemImage: String, colors: [Color]) -> some View {

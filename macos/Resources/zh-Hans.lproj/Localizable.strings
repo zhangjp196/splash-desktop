@@ -205,6 +205,7 @@
 "overview.eyebrow" = "运行";
 "overview.subtitle" = "引擎、吞吐、请求与散热的单一视图。";
 "overview.status" = "状态";
+"overview.details" = "详细监控";
 "overview.live" = "实时";
 "overview.stale" = "数据可能已过期";
 "overview.refresh" = "每秒刷新";

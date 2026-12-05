@@ -205,6 +205,7 @@
 "overview.eyebrow" = "Operations";
 "overview.subtitle" = "The engine, throughput, requests and heat in one view.";
 "overview.status" = "Status";
+"overview.details" = "Detailed monitoring";
 "overview.live" = "Live";
 "overview.stale" = "Data may be stale";
 "overview.refresh" = "refreshed every second";

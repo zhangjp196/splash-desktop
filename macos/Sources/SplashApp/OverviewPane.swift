@@ -1,12 +1,11 @@
 import SwiftUI
 
-/// The single operations page. The old Overview, Live and Thermal pages are
-/// folded into one column: who is serving, every reading that moves, the
-/// requests in flight, and the heat they cost. Nothing here is a tab away, and
-/// the thermal *choice* lives in Settings, where a preference belongs.
+/// The operations page keeps the essentials visible and offers detailed
+/// monitoring on demand.
 struct OverviewPane: View {
     @EnvironmentObject private var model: AppModel
     let selection: Binding<RootView.Section>
+    @State private var showDetails = false
 
     private var live: LiveStatus { model.live }
     private var available: Bool { live.updated }
@@ -31,10 +30,23 @@ struct OverviewPane: View {
                 masthead
                 engineCard
                 if available {
-                    statusBoard
-                    requestSection
-                    throughputBand
-                    resourceBand
+                    summaryBoard
+                    if model.phase == .starting || !live.activeRequests.isEmpty {
+                        requestSection
+                    }
+                    DisclosureGroup(L10n.string("overview.details"), isExpanded: $showDetails) {
+                        VStack(alignment: .leading, spacing: 18) {
+                            statusBoard
+                            if model.phase != .starting && live.activeRequests.isEmpty {
+                                requestSection
+                            }
+                            throughputBand
+                            resourceBand
+                        }
+                        .padding(.top, 12)
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(SplashPalette.ink)
                 } else {
                     waitingState
                 }
@@ -239,6 +251,32 @@ struct OverviewPane: View {
     }
 
     // MARK: - Status matrix
+
+    private var summaryBoard: some View {
+        let readings = [
+            throughputGroup.readings[0],
+            requestGroup.readings[0],
+            resourceGroup.readings[0],
+            thermalGroup.readings[0],
+        ] + (live.failed > 0 ? [requestGroup.readings[2]] : [])
+        return VStack(alignment: .leading, spacing: 0) {
+            TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                if live.statusStale || (model.statusUpdatedAt.map { timeline.date.timeIntervalSince($0) > 3 } ?? false) {
+                    Pill(text: L10n.string("overview.stale"), tint: SplashPalette.amber)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 12)
+                }
+            }
+            StatusGroupView(group: StatusGroupData(
+                id: "summary",
+                title: L10n.string("overview.status"),
+                systemImage: "gauge.with.dots.needle.50percent",
+                tint: SplashPalette.mint,
+                readings: readings
+            ))
+        }
+        .glassPanel(radius: 18)
+    }
 
     private var statusBoard: some View {
         VStack(spacing: 0) {
