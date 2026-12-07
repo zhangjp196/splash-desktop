@@ -136,8 +136,12 @@ forgets the record. It serves model files on this Mac
 the user adds with `splash serve --model local/NAME
 --model-dir PATH`, NAME being the file's or folder's name made a repository
 name, with the `--mmproj` and `--draft-model` their row's menu chooses, and at
-launch it runs `install/cached.py`. Since it starts models `--offline`, an
-installed model's menu checks it for updates, which `prepare` installs, and
+launch it runs `install/cached.py`. The name a client fetches is not that
+repository ID: the app passes the configuration's name, or NAME in a
+configuration that has none, as `--served-model-name` and announces it, so
+`/v1/models` and responses report the name the user set, with no `local/`.
+Since it starts models `--offline`, an installed model's menu checks it for
+updates, which `prepare` installs, and
 deletes it with `install/models.py remove`. The Server offers that check as
 Update for an installation that serves text only though its family serves
 images and its record gives no reason (`vision_unavailable`), as an

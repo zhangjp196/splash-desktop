@@ -146,7 +146,7 @@ struct ModelsPane: View {
                 HStack(spacing: 7) {
                     StatusBeacon(color: SplashPalette.mint, active: true)
                     Text(verbatim: model.runningConfig?.displayName
-                         ?? model.live.modelID
+                         ?? model.live.modelID.map(ServerSettings.reportedModelName)
                          ?? model.activeConfig?.displayName
                          ?? L10n.string("models.none"))
                         .font(.system(size: 15, weight: .semibold, design: .rounded))

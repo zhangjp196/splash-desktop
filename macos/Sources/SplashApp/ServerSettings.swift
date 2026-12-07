@@ -103,11 +103,12 @@ struct ServerSettings: Codable, Equatable {
         return edge(first) && edge(last) && part.allSatisfy(middle)
     }
 
-    /// The ID a local target reports through the API. The launcher requires
-    /// `--model` in the `owner/repo` form even beside `--model-dir`, where it
-    /// only names the served model. A configuration that names a repository ID
-    /// keeps it; one that names none reports `local/<folder>`, and a folder
-    /// name nothing can be spelled from reports `local/model`.
+    /// The ID a local target passes as `--model`. The launcher requires the
+    /// `owner/repo` form even beside `--model-dir`, where it names no files;
+    /// this is that form, not the name the API reports (see `servedModelName`).
+    /// A configuration that names a repository ID keeps it; one that names none
+    /// reports `local/<folder>`, and a folder name nothing can be spelled from
+    /// reports `local/model`.
     static func localModelID(named id: String, directory: String) -> String {
         let named = id.trimmingCharacters(in: .whitespaces)
         if isRepositoryID(named) { return named }
@@ -125,6 +126,43 @@ struct ServerSettings: Codable, Equatable {
             .trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
         let candidate = name.isEmpty ? "local/model" : "local/" + name
         return isRepositoryID(candidate) ? candidate : "local/model"
+    }
+
+    /// The name the API reports for a local target: the configuration's name,
+    /// or the target's file or folder name when it has none. Neither carries
+    /// the `local/` owner `--model` needs, so a client that fetches the served
+    /// name gets the name the user gave the configuration. The result is
+    /// spelled as `--served-model-name` takes it (no whitespace or URL
+    /// delimiters), or nil when the target names nothing to report.
+    static func servedModelName(named name: String, directory: String) -> String? {
+        let configuration = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = configuration.isEmpty
+            ? (directory as NSString).lastPathComponent
+            : configuration
+        var spelled = ""
+        for character in model {
+            if character.isWhitespace || "\\%?#".contains(character) {
+                spelled.append("-")
+            } else {
+                spelled.append(character)
+            }
+        }
+        // A served name is one non-empty name, or names separated by slashes;
+        // trim what a client could not address.
+        let parts = spelled.split(separator: "/", omittingEmptySubsequences: true)
+            .filter { $0 != "." && $0 != ".." }
+        guard !parts.isEmpty else { return nil }
+        return parts.joined(separator: "/")
+    }
+
+    /// A model ID as the API reports it, without the `local/` owner a local
+    /// target's `--model` needs: what the panel shows for a server it did not
+    /// start, which announces no name of its own.
+    static func reportedModelName(_ id: String) -> String {
+        let trimmed = id.trimmingCharacters(in: .whitespaces)
+        let owner = "local/"
+        guard trimmed.hasPrefix(owner), trimmed.count > owner.count else { return trimmed }
+        return String(trimmed.dropFirst(owner.count))
     }
 
     /// Local models are the panel's own: an online model is fetched by the

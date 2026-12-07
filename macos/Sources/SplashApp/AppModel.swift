@@ -764,10 +764,32 @@ final class AppModel: ObservableObject {
         if stateFormat != "fp32" { arguments += ["--state-format", stateFormat] }
         if !neuralEngine { arguments.append("--disable-ane") }
         if !global.apiKey.isEmpty { arguments += ["--api-key", global.apiKey] }
+        // The model's name, which is what a client fetches from /v1/models.
+        // A local target's `--model` is a repository ID the launcher requires,
+        // so the name is served here: the configuration's own name, or one
+        // from its file or folder. The Settings page's announce switch reports
+        // its first alias in its place.
+        var aliases: [String] = []
         for name in global.servedNames.split(separator: ",") {
             let trimmed = name.trimmingCharacters(in: .whitespaces)
-            if !trimmed.isEmpty { arguments += ["--served-model-name", trimmed] }
+            if !trimmed.isEmpty { aliases.append(trimmed) }
         }
+        var served: [String] = []
+        var announce = global.announceServedName && !aliases.isEmpty
+        if modelMode == .local,
+           let own = ServerSettings.servedModelName(
+               named: activeConfig?.name ?? "", directory: modelDirectory) {
+            if announce {
+                served = aliases + [own]
+            } else {
+                served = [own] + aliases
+                announce = true
+            }
+        } else {
+            served = aliases
+        }
+        for name in served { arguments += ["--served-model-name", name] }
+        if announce { arguments.append("--announce-served-name") }
         // The SSD cache: on by default, its quota the server's own automatic
         // one unless the panel set a size, and a daily write budget that paces
         // it against the drive's life. A coding conversation keeps its prefix
@@ -836,10 +858,6 @@ final class AppModel: ObservableObject {
         let endText = thinkingEndText.trimmingCharacters(in: .whitespaces)
         if !endText.isEmpty && profile.thinking {
             arguments += ["--thinking-end-text", endText]
-        }
-        if global.announceServedName &&
-            !global.servedNames.trimmingCharacters(in: .whitespaces).isEmpty {
-            arguments.append("--announce-served-name")
         }
         // System default leaves pacing to macOS. Smart modes start at their
         // own ceiling; live readings then adapt the duty through /v1/thermal.

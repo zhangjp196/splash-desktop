@@ -50,7 +50,7 @@ struct Sidebar: View {
                     .tracking(-0.3)
                 Text(verbatim: model.runningConfig?.displayName
                      ?? model.activeConfig?.displayName
-                     ?? model.live.modelID
+                     ?? model.live.modelID.map(ServerSettings.reportedModelName)
                      ?? L10n.string("models.none"))
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(SplashPalette.sidebarMuted)
@@ -272,7 +272,7 @@ private struct ServerControls: View {
     private var modelName: String {
         model.runningConfig?.displayName
             ?? model.activeConfig?.displayName
-            ?? model.live.modelID
+            ?? model.live.modelID.map(ServerSettings.reportedModelName)
             ?? L10n.string("models.none")
     }
 

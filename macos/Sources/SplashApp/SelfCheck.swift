@@ -246,6 +246,21 @@ enum SelfCheck {
                 == "local/a-b"
             && ServerSettings.localModelID(named: "", directory: "/") == "local/model"
 
+        // The name the API reports, which is what a client fetches: the
+        // configuration's name, else the target's file or folder name, and
+        // never the local/ owner --model needs.
+        passed = passed
+            && ServerSettings.servedModelName(named: "Selfcheck", directory: "/tmp/selfcheck")
+                == "Selfcheck"
+            && ServerSettings.servedModelName(named: "", directory: "/tmp/Qwen 3.8")
+                == "Qwen-3.8"
+            && ServerSettings.servedModelName(named: "My Model", directory: "/tmp/x")
+                == "My-Model"
+            && ServerSettings.servedModelName(named: "", directory: "") == nil
+            && ServerSettings.servedModelName(named: "", directory: "/") == nil
+            && ServerSettings.reportedModelName("local/Qwen-3.8") == "Qwen-3.8"
+            && ServerSettings.reportedModelName("owner/repo") == "owner/repo"
+
         // A local target needs the DFlash2 draft beside it: the launcher
         // prepares local files without asking the Hub, so a start without one
         // is refused before the engine runs. An upstream target names a
@@ -457,11 +472,21 @@ enum SelfCheck {
             func carries(_ flag: String, _ value: String) -> Bool {
                 carries(launch, flag, value)
             }
+            func servedNames(_ arguments: [String]) -> [String] {
+                zip(arguments, arguments.dropFirst())
+                    .filter { $0.0 == "--served-model-name" }
+                    .map(\.1)
+            }
             passed = passed
                 // The launcher requires --model in the owner/repo form even
                 // with --model-dir, where it only names the served model.
                 && carries("--model", "selfcheck/model")
                 && carries("--model-dir", "/tmp/selfcheck")
+                // The target's name is served, so a client fetches it rather
+                // than the local/ ID --model carries (this launch has no
+                // configuration to name it).
+                && servedNames(launch).contains("selfcheck")
+                && launch.contains("--announce-served-name")
                 && carries("--draft-model", "/tmp/selfcheck-draft")
                 && carries("--expert-memory", "16G")
                 && carries("--ple-memory", "2G")
@@ -563,6 +588,14 @@ enum SelfCheck {
                 && reloaded.settings.port == 9311
                 && reloaded.kvFormat == "int4"
                 && reloaded.maxConcurrency == 12
+            // A named configuration serves its name, so renaming it changes the
+            // name a client fetches; --model keeps the local/ ID either way.
+            shared.name = "My Model"
+            reloaded.save(shared)
+            let namedLaunch = reloaded.launchArguments(launcherPath: "/tmp/launcher.py")
+            passed = passed
+                && servedNames(namedLaunch).contains("My-Model")
+                && namedLaunch.contains("--model-dir")
             let afterApply = AppModel()
             passed = passed
                 && afterApply.global.port == 9311

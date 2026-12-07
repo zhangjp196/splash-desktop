@@ -12,7 +12,7 @@ struct OverviewPane: View {
 
     private var modelName: String {
         model.runningConfig?.displayName
-            ?? model.live.modelID
+            ?? model.live.modelID.map(ServerSettings.reportedModelName)
             ?? model.activeConfig?.displayName
             ?? L10n.string("models.none")
     }
