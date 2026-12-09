@@ -611,11 +611,8 @@ void SlotFile::prepare(uint64_t slotBytes, std::shared_ptr<DiskBudget> budget, c
 
 void SlotFile::uncache() {
   // Avoid turning the cold tier into another long-lived RAM copy. Host VM
-  // pressure accounting still covers any transient kernel IO memory. Reading
-  // ahead would keep filling that cache with slots no request reads next, so
-  // the cold tier is read on demand only.
-  if (::fcntl(backing_->descriptor, F_NOCACHE, 1) < 0 ||
-      ::fcntl(backing_->descriptor, F_RDAHEAD, 0) < 0)
+  // pressure accounting still covers any transient kernel IO memory.
+  if (::fcntl(backing_->descriptor, F_NOCACHE, 1) < 0)
     throw std::system_error(errno, std::generic_category(), "uncached slot file");
 }
 
