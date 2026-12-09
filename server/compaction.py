@@ -157,7 +157,7 @@ def transcript(messages):
     return "\n".join(lines)
 
 
-def compact(frontend, prompt, rendered, deadline, requested):
+def compact(frontend, prompt, rendered, deadline, requested, cache_salt=0):
     """The request's prompt after `--compact-at`: the newest turns and a
     note in place of the older ones, or the prompt unchanged. Returns the
     prompt, its render, and the note's report."""
@@ -181,7 +181,11 @@ def compact(frontend, prompt, rendered, deadline, requested):
 
     def count(candidate):
         trial = replace(prompt, messages=candidate)
-        return len(frontend._render_prompt(trial, deadline, check_context=False).tokens)
+        return len(
+            frontend._render_prompt(
+                trial, deadline, cache_salt, check_context=False
+            ).tokens
+        )
 
     cut = choose_cut(messages, count, budget)
     start = leading_system_end(messages)
@@ -196,7 +200,7 @@ def compact(frontend, prompt, rendered, deadline, requested):
         note = summarize(frontend, text, deadline)
         write_note(frontend, key, digest, note)
     compacted = replace(prompt, messages=compacted_messages(messages, cut, note))
-    final = frontend._render_prompt(compacted, deadline)
+    final = frontend._render_prompt(compacted, deadline, cache_salt)
     report = Compaction(note, cut - start, len(rendered.tokens), len(final.tokens))
     print_status(
         f"Compacted · {report.removed_messages} turns into a note · "
@@ -219,7 +223,7 @@ def summarize(frontend, text, deadline):
         head_tool_count=0,
         reasoning_effort="none",
     )
-    rendered = frontend._render_prompt(prompt, deadline, check_context=False)
+    rendered = frontend._render_prompt(prompt, deadline, 0, check_context=False)
     max_new = min(
         COMPACT_MAX_NOTE_TOKENS,
         max(1, frontend.max_context - len(rendered.tokens) - COMPACT_RESERVE_TOKENS),

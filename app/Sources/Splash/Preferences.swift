@@ -498,6 +498,10 @@ extension LaunchOption {
             help: "Memory for the sparse-attention KV blocks Qwen3.8-Flash-Next and Qwen4-35B-A3B read back from the SSD; never below its floor.",
             section: .memory, kind: .choice(standard: "Auto", choices: [], custom: size(example: "1200M")),
             requires: [ssdCache]),
+        LaunchOption(
+            flag: "--expert-priority", title: "Expert priority",
+            help: "A profile of each MoE block’s most-routed experts, built by dev/tools/expert_priority_profile.py from a route trace: a load claims their slots first.",
+            section: .memory, kind: .folder),
     ]
 
     private static let cache: [LaunchOption] = [
@@ -599,6 +603,31 @@ extension LaunchOption {
             help: "The model can’t end a reply while it is still thinking. Some models stop mid-thought, which leaves a coding agent a reply of reasoning alone.",
             section: .api, kind: .toggle(on: true)),
         LaunchOption(
+            flag: "--loop-guard", title: "End thinking loops",
+            help: "A thinking block that repeats a short token cycle closes at its thinking end, so a reasoning loop does not run to the output limit.",
+            section: .api, kind: .toggle(on: true)),
+        LaunchOption(
+            flag: "--compact-at", title: "Compact long chats",
+            help: "A chat whose prompt would leave no room for the reply keeps its newest turns and a note. Auto compacts when the prompt and the reply would pass the window; a fraction such as 0.75, once the prompt reaches that share of it.",
+            section: .api,
+            kind: .choice(standard: "Off", choices: [("auto", "Auto")],
+                          custom: Value(prompt: "0.75", message: "A fraction of the window, above 0 and below 1, or auto.",
+                                        parse: { text in
+                                            let value = text.trimmingCharacters(in: .whitespaces)
+                                            return Double(value).map { $0 > 0 && $0 < 1 } == true ? value : nil
+                                        }))),
+        LaunchOption(
+            flag: "--compact-keep", title: "Kept word for word",
+            help: "Tokens of the newest turns a compaction keeps, in place of a note; a quarter of the window, at most 20,000, without it.",
+            section: .api,
+            kind: .choice(standard: "Automatic", choices: [], custom: Value(prompt: "8000", message: "Tokens, a whole number.", parse: whole)),
+            requires: [Requirement("Needs Compact long chats on.") { $0["--compact-at"] != nil }]),
+        LaunchOption(
+            flag: "--compact-memory", title: "Notes folder",
+            help: "Where compaction notes are kept, one per conversation, so a repeated compaction reuses its note.",
+            section: .api, kind: .folder,
+            requires: [Requirement("Needs Compact long chats on.") { $0["--compact-at"] != nil }]),
+        LaunchOption(
             flag: "--served-model-name", title: "Served model names",
             help: "More names requests may give the model, such as gpt-4o for an app that asks for it.",
             section: .api,
@@ -677,6 +706,16 @@ extension LaunchOption {
             flag: "--allow-idle-sleep", title: "Keep Mac awake while answering",
             help: "The Mac doesn’t sleep in the middle of an answer; the display still may.",
             section: .requests, kind: .toggle(on: false)),
+        LaunchOption(
+            flag: "--prefill-duty", title: "Prefill duty",
+            help: "The share of wall time prefill may keep the GPU busy, which is what heats a Mac and what its fans answer; decode is never paced. 100 reads a prompt as fast as it can.",
+            section: .requests,
+            kind: .choice(standard: "100", choices: [("10", "10%"), ("25", "25%"), ("50", "50%"), ("75", "75%")],
+                          custom: Value(prompt: "60", message: "A percentage from 10 to 100.",
+                                        parse: { text in
+                                            let value = text.trimmingCharacters(in: .whitespaces)
+                                            return Double(value).map { $0 >= 10 && $0 <= 100 } == true ? value : nil
+                                        }))),
     ]
 
     /// What the options of the SSD cache need: the cache itself.

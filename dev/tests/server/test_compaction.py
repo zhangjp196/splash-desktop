@@ -168,7 +168,7 @@ class StubFrontend:
     def _text(messages):
         return "".join(str(message.get("content") or "") for message in messages)
 
-    def _render_prompt(self, prompt, deadline, *, check_context=True):
+    def _render_prompt(self, prompt, deadline, cache_salt=0, *, check_context=True):
         text = self._text(prompt.messages)
         self.last_render_text = text
         return StubRendered(list(range(len(text))))

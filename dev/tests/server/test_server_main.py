@@ -127,6 +127,7 @@ class ServerMainTests(unittest.TestCase):
             tokenizer,
             request_logger=diagnostics.print_request,
             thinking_end=None,
+            loop_guard=False,
         )
         # No --request-timeout, no deadline.
         self.assertEqual(app_type.call_args.args[3], math.inf)

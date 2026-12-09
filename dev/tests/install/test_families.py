@@ -20,6 +20,7 @@ UNUSABLE = {
         "--ple-memory",
         "--sparse-kv-memory",
         "--loop-adapter",
+        "--expert-priority",
     },
     "Qwen3.6-35B-A3B": {
         "--ple-memory",
@@ -51,6 +52,7 @@ UNUSABLE = {
         "--thinking-token-budget",
         "--thinking-end-text",
         "--strict-thinking",
+        "--loop-guard",
         "--loop-adapter",
     },
     # Its effort reaches its template, which tells the model, but the model
@@ -66,6 +68,7 @@ UNUSABLE = {
         "--thinking-token-budget",
         "--thinking-end-text",
         "--strict-thinking",
+        "--loop-guard",
         "--loop-adapter",
     },
 }

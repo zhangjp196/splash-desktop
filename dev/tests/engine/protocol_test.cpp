@@ -970,7 +970,7 @@ void testRequestFlags() {
   CHECK(test, roundTrip(strict) == strict);
   // A guarded request's thinking budget may be uncapped (RequestLoopGuard).
   RequestFrame guarded = request;
-  guarded.flags = RequestLoopGuard;
+  guarded.flags = splash::RequestLoopGuard;
   CHECK(test, roundTrip(guarded) == guarded);
   for (const uint32_t flags : {1U << 4, 1U << 31, 0xffffffffU}) {
     RequestFrame undefined = request;

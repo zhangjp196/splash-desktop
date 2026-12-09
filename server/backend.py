@@ -1219,12 +1219,19 @@ class NativeBackend:
         thinking ends the engine's count, and the reasoning can then run past
         the budget."""
         chat_format = job.chat_format
+        if chat_format is None:
+            return None
         if job.thinking_token_budget is None:
             # A guarded request thinks uncapped: the guard closes a repeated
             # cycle at the end this budget carries, and nothing else does.
-            if not self.loop_guard or chat_format is None:
+            if self.loop_guard:
+                tokens = wire.NO_THINKING_BUDGET
+            elif job.flags & wire.RequestFlag.STRICT_THINKING:
+                # Strict thinking still needs the end its thinking stops at,
+                # under a budget of the whole output.
+                tokens = job.max_new_tokens
+            else:
                 return None
-            tokens = wire.NO_THINKING_BUDGET
         else:
             budget, max_new = job.thinking_token_budget, job.max_new_tokens
             requested = job.requested_max_new_tokens

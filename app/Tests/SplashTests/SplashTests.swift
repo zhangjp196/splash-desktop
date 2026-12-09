@@ -157,6 +157,8 @@ struct ServeSettingsTests {
             ["--sparse-kv-memory", ssd], ["--max-cache-disk-writes", ssd], ["--cache-history-spacing", ssd],
             ["--persistent-cache", ssd],
             ["--cache-dir", "Needs Keep after stopping on. \(ssd)"],
+            ["--compact-keep", "Needs Compact long chats on."],
+            ["--compact-memory", "Needs Compact long chats on."],
             ["--announce-served-name", "Needs a served model name."],
             ["--max-image-pixels", "Needs the model’s vision (Text only off)."],
             ["--recalibrate-ane", "Needs Neural Engine for long prompts on."],
@@ -164,7 +166,8 @@ struct ServeSettingsTests {
         // Only what it lacks.
         let cacheDir = LaunchOption.all.first { $0.flag == "--cache-dir" }
         #expect(cacheDir?.lacks(ServeSettings(values: ["--persistent-cache": "true", "--max-cache-disk": "0"])) == ssd)
-        let all = ServeSettings(values: ["--persistent-cache": "true", "--served-model-name": "a"])
+        let all = ServeSettings(values: ["--persistent-cache": "true", "--served-model-name": "a",
+                                         "--compact-at": "auto"])
         #expect(LaunchOption.all.allSatisfy { $0.applies(all) && $0.lacks(all) == nil })
     }
 
@@ -195,17 +198,17 @@ struct ServeSettingsTests {
         #expect(settings.differs(from: other, model: "a/b", family: .unknown))
         // The card leaves them out, and the bands of parts left empty.
         #expect(LaunchOptions.options(.memory, for: Self.flint).map(\.flag)
-            == ["--weights", "--kv-format", "--expert-memory"])
+            == ["--weights", "--kv-format", "--expert-memory", "--expert-priority"])
         // Weights is kept only for a model some of whose weights Auto would load otherwise: left
         // out for one that has none and for one whose record doesn't say, which starts without it.
         for quantizable in [false, nil] as [Bool?] {
             #expect(LaunchOptions.options(.memory, for: Self.flint.weights(quantizable: quantizable)).map(\.flag)
-                == ["--kv-format", "--expert-memory"])
+                == ["--kv-format", "--expert-memory", "--expert-priority"])
             #expect(ServeSettings(values: ["--weights": "auto"], apiKey: "k")
                 .usable(by: Self.flint.weights(quantizable: quantizable)).values.isEmpty)
         }
         #expect(Self.flint.weights(quantizable: true) == Self.flint)
-        #expect(LaunchOptions.options(.memory, for: .unknown).count == 7)
+        #expect(LaunchOptions.options(.memory, for: .unknown).count == 8)
         // Recalibrating the Neural Engine goes with the Neural Engine.
         #expect(LaunchOptions.options(.requests, for: Self.moe).map(\.flag).filter { $0.hasSuffix("-ane") } == [])
         #expect(LaunchOptions.options(.requests, for: .unknown).map(\.flag).filter { $0.hasSuffix("-ane") }
