@@ -42,12 +42,12 @@ struct WeightSource::Impl {
   explicit Impl(const std::filesystem::path &path) : path(path) {
     file = open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (file < 0) fail("unable to open", path);
-    // Loading reads each tensor once, in runs of rows, into memory: through
-    // the page cache it would leave another copy of the model there. Reading
-    // ahead helps here rather than hurting: a run of rows is the next bytes
-    // the load asks for, so the cache turns the follow-up reads into hits
-    // instead of syscalls.
-    if (fstat(file, &state) || fcntl(file, F_NOCACHE, 1)) {
+    // Loading reads each tensor once into memory: through the page cache it
+    // would leave another copy of the model there. Reading ahead would fill
+    // that cache with bytes no request reads: the streamed weights come back
+    // at whatever offsets their experts route to, and the cache pressure it
+    // adds evicts the wired pages the GPU is holding.
+    if (fstat(file, &state) || fcntl(file, F_NOCACHE, 1) || fcntl(file, F_RDAHEAD, 0)) {
       const int error = errno;
       close(file);
       errno = error;
