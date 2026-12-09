@@ -61,15 +61,22 @@ enum RequestFlag : uint32_t {
   // Never select the model's stop tokens, so generation runs to its output
   // limit. Only unconstrained generation can carry it.
   RequestIgnoreEndOfSequence = 1U << 0,
+  // While its thinking is open, never select the model's stop tokens: the
+  // thinking ends only at its thinking budget's close or alsoEnds. A step
+  // whose path selects either retains none of its rows past it, so no row
+  // selected without the stop tokens after the thinking ended is kept. Only
+  // unconstrained generation with a thinking budget can carry it (the native
+  // protocol's bit 1 is kReturnProgressFlag).
+  RequestStrictThinking = 1U << 2,
   // `--loop-guard`: end a thinking block that repeats a short token cycle, so
   // a reasoning loop does not run to the output limit. The request's thinking
   // budget carries the block's end, uncapped when the request names no budget
   // (kNoThinkingBudget), which only a guarded request may do.
-  RequestLoopGuard = 1U << 2,
+  RequestLoopGuard = 1U << 3,
 };
 
 inline constexpr uint32_t kRequestFlagBits =
-    RequestIgnoreEndOfSequence | RequestLoopGuard;
+    RequestIgnoreEndOfSequence | RequestStrictThinking | RequestLoopGuard;
 
 // A request's token selection, its fields in the native request frame's
 // order. The defaults are greedy selection with nothing changing the logits.
