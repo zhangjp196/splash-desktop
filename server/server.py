@@ -569,6 +569,11 @@ class FrontendHandler(BaseHTTPRequestHandler):
         )
 
     def _models(self):
+        # Listed under `listed_names`: a local target's `local/` owner is
+        # machinery the `--model` flag needs, and this list is what a client
+        # copies a name out of. Each alias names the model the engine actually
+        # loaded in `root`, and the loaded model's own entry needs none — it is
+        # its own root, which is the whole point of the field.
         return [
             {
                 "id": name,
@@ -582,12 +587,12 @@ class FrontendHandler(BaseHTTPRequestHandler):
                 "limits": self._limits(),
                 "reasoning": self.app.reasoning,
                 **(
-                    {"root": self.app.response_model}
-                    if name != self.app.response_model
+                    {"root": self.app.listed_root}
+                    if name != self.app.listed_root
                     else {}
                 ),
             }
-            for name in self.app.model_names
+            for name in self.app.listed_names
         ]
 
     def _limits(self):

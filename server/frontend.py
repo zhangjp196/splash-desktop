@@ -55,6 +55,20 @@ MIN_SAMPLING_TEMPERATURE = 0.01
 # default for the endpoint.
 COMPLETION_DEFAULT_MAX_TOKENS = 16
 
+# The owner a local target's `--model` carries, which no other target's does:
+# the launcher parses that flag as a Hub repository ID, so a local target has
+# to spell one even though it names no repository.
+LOCAL_OWNER = "local/"
+
+
+def _listed_model_name(model):
+    """`model` as /v1/models lists it: without LOCAL_OWNER, which only the
+    `--model` flag needs. An upstream owner/repo names a real repository and
+    keeps its owner; a bare `local/` with nothing after it is left alone."""
+    if model.startswith(LOCAL_OWNER) and len(model) > len(LOCAL_OWNER):
+        return model[len(LOCAL_OWNER):]
+    return model
+
 
 def _generation_prompt(probed, rendered, tokens, chat_format):
     """Whether the generation prompt opens the chat format's reasoning, and
@@ -243,10 +257,34 @@ class Frontend:
             raise ValueError("announce_served_name needs a served model name")
         # The name generation and scoring responses report.
         self.response_model = names[0] if announce_served_name else model
-        # /v1/models order: the name responses report first, so a client
-        # configured from data[0] (splash <client>) requests the name it gets
-        # back. Every name stays accepted.
-        self.model_names = tuple(dict.fromkeys((self.response_model, model, *names)))
+        # What /v1/models lists, which is where a client copies a name from
+        # into its own configuration. A local target's `--model` is a Hub
+        # repository ID only because the launcher parses that flag as one, so
+        # the `local/` owner it carries would otherwise travel into every
+        # client's settings. Only this listing is rewritten: /status reports
+        # the ID the engine loaded, and generation responses report
+        # `response_model`, both of them unchanged. An upstream owner/repo
+        # names a real repository, so `_listed_model_name` leaves it alone.
+        self.listed_names = tuple(
+            dict.fromkeys(
+                _listed_model_name(name)
+                for name in (self.response_model, model, *names)
+            )
+        )
+        # What a listed entry's `root` names: the model the engine actually
+        # loaded, listed the same way the entry is. It is deliberately not
+        # `response_model` — under --announce-served-name that one is an alias
+        # too, so rooting an entry there would have one alias point at another
+        # and leave no entry naming the loaded model at all.
+        self.listed_root = _listed_model_name(model)
+        # Every name the server answers to: the listed spellings first, then the
+        # ID the engine reports. The raw `local/` ID stays accepted even though
+        # nothing lists it, because generation responses still report it and a
+        # client written against one of those would otherwise be refused its own
+        # round trip. Only the listing is rewritten; nothing else moves.
+        self.model_names = tuple(
+            dict.fromkeys((*self.listed_names, self.response_model, model, *names))
+        )
         # The effort the server gives every chat request in place of whatever
         # the request says of reasoning (--reasoning-effort); None where each
         # request's own, or the default below, decides.

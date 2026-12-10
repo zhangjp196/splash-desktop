@@ -67,6 +67,85 @@ class ServedModelNamesTests(unittest.TestCase):
         self.assertTrue(models, payload)
         self.assertEqual(set(models), {model})
 
+    def test_catalog_lists_a_local_target_without_its_local_owner(self):
+        """A local target's `--model` is a Hub repository ID only because the
+        launcher parses that flag as one. /v1/models is where a client copies a
+        name from, so the `local/` owner must not travel into that copy."""
+        for announce, names, expected in (
+            (False, (), ["Qwen-3.8"]),
+            (True, ("My-Model",), ["My-Model", "Qwen-3.8"]),
+            (False, ("My-Model",), ["Qwen-3.8", "My-Model"]),
+        ):
+            with self.subTest(announce=announce, names=names):
+                harness = Harness(
+                    FakeRuntime(),
+                    model="local/Qwen-3.8",
+                    served_model_names=names,
+                    announce_served_name=announce,
+                )
+                self.addCleanup(harness.close)
+                status, _, payload = harness.request("GET", "/v1/models")
+                self.assertEqual(status, 200)
+                data = json.loads(payload)
+                self.assertEqual([m["id"] for m in data["data"]], expected)
+                # The typed list the OpenAI clients read names the same models.
+                self.assertEqual([m["name"] for m in data["models"]], expected)
+                # The owner is machinery, so no field of the listing carries it:
+                # not the ID a client copies, and not the root it reads back.
+                self.assertNotIn("local/Qwen-3.8", [m["id"] for m in data["data"]])
+                self.assertNotIn(
+                    "local/Qwen-3.8", [m.get("root") for m in data["data"]]
+                )
+
+    def test_an_announced_name_is_an_alias_not_the_root(self):
+        """`root` is what an alias points at: the model the engine loaded. An
+        announced name under --announce-served-name is an alias too, so an
+        entry rooted at it would make one alias point at another and leave the
+        loaded model unnamed in its own listing."""
+        harness = Harness(
+            FakeRuntime(),
+            model="local/Qwen-3.8",
+            served_model_names=("My-Model",),
+            announce_served_name=True,
+        )
+        self.addCleanup(harness.close)
+        status, _, payload = harness.request("GET", "/v1/models")
+        self.assertEqual(status, 200)
+        data = json.loads(payload)["data"]
+        self.assertEqual([m["id"] for m in data], ["My-Model", "Qwen-3.8"])
+
+        # The alias points at the loaded model; the loaded model is its own
+        # root and says nothing. Neither points at the announced name.
+        by_id = {m["id"]: m for m in data}
+        self.assertEqual(by_id["My-Model"]["root"], "Qwen-3.8")
+        self.assertNotIn("root", by_id["Qwen-3.8"])
+        for entry in data:
+            self.assertNotEqual(entry.get("root"), "My-Model")
+
+    def test_a_local_target_answers_to_the_name_the_catalog_lists(self):
+        """What a client copies out of /v1/models must be callable, or the
+        listing would be a name the API then refuses."""
+        harness = Harness(FakeRuntime(), model="local/Qwen-3.8")
+        self.addCleanup(harness.close)
+        self.assertEqual(harness.app.listed_names, ("Qwen-3.8",))
+        self.assertTrue(harness.app.accepts_model("Qwen-3.8"))
+        # The raw ID stays a name the server takes: generation responses still
+        # report it, and a request's round trip must not be refused its own.
+        self.assertTrue(harness.app.accepts_model("local/Qwen-3.8"))
+        self.assertFalse(harness.app.accepts_model("Qwen-3.9"))
+
+    def test_an_upstream_owner_is_not_the_local_owner(self):
+        """Only `local/` is machinery. A real repository's owner names the
+        repository and stays in the listing."""
+        harness = Harness(FakeRuntime(), model="mlx-community/Qwen3.8-27B-4bit")
+        self.addCleanup(harness.close)
+        status, _, payload = harness.request("GET", "/v1/models")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [m["id"] for m in json.loads(payload)["data"]],
+            ["mlx-community/Qwen3.8-27B-4bit"],
+        )
+
     def test_catalog_lists_the_response_model_first_and_deduplicates_aliases(self):
         for announce, names in (
             (False, ["test-model", "local"]),
@@ -84,8 +163,16 @@ class ServedModelNamesTests(unittest.TestCase):
                 data = json.loads(payload)
                 self.assertEqual([m["id"] for m in data["data"]], names)
                 self.assertEqual([m["name"] for m in data["models"]], names)
-                self.assertNotIn("root", data["data"][0])
-                self.assertEqual(data["data"][1]["root"], names[0])
+                # `root` names the model the engine loaded, on every entry but
+                # that model's own. An alias announced under
+                # --announce-served-name is still an alias, so rooting at it
+                # would leave the loaded model unnamed in its own listing.
+                loaded = [m for m in data["data"] if m["id"] == "test-model"]
+                self.assertEqual(len(loaded), 1)
+                self.assertNotIn("root", loaded[0])
+                for entry in data["data"]:
+                    if entry["id"] != "test-model":
+                        self.assertEqual(entry["root"], "test-model")
 
     def test_status_reports_the_loaded_model(self):
         for announce in (False, True):
