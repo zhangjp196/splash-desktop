@@ -355,7 +355,7 @@ struct GlobalSettingsPane: View {
                     SizeField(text: $model.global.maxRequestSize, prompt: "128M")
                 }
                 FieldColumn(title: L10n.string("field.request_timeout"), help: L10n.string("help.request_timeout")) {
-                    EditorField(text: $model.global.requestTimeout, prompt: "30m", monospaced: true)
+                    RequestTimeoutPicker(text: $model.global.requestTimeout)
                 }
                 if profile.vision {
                     FieldColumn(title: L10n.string("field.max_image_pixels"), help: L10n.string("help.max_image_pixels")) {
@@ -583,5 +583,46 @@ struct GlobalSettingsPane: View {
         Rectangle()
             .fill(SplashPalette.hairline.opacity(0.55))
             .frame(height: 0.6)
+    }
+}
+
+/// How long a queued or in-flight request may take before it expires with a
+/// 504, picked from the spans people actually set: no limit, then 30 seconds
+/// up to an hour. `--request-timeout` still takes any span (`90s`, `45m`), so
+/// a configuration that names one of its own keeps it as an entry of the menu.
+struct RequestTimeoutPicker: View {
+    @Binding var text: String
+
+    /// The spans the menu offers, `none` first: the option's own syntax, a
+    /// number with `s`, `m` or `h`.
+    static let presets = ["", "30s", "1m", "5m", "10m", "30m", "1h", "2h"]
+
+    var body: some View {
+        Picker("", selection: selection) {
+            Text(verbatim: L10n.string("timeout.none")).tag("")
+            ForEach(Self.offered(text), id: \.self) { value in
+                Text(verbatim: value).tag(value)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+    }
+
+    /// What the menu selects: the setting itself, whose spelling a span no
+    /// preset names keeps (it is offered as an entry of its own).
+    private var selection: Binding<String> {
+        Binding(
+            get: { text.trimmingCharacters(in: .whitespaces) },
+            set: { text = $0 }
+        )
+    }
+
+    /// The presets after `none`, with a span none of them names appended so
+    /// the menu shows the timeout it read.
+    static func offered(_ current: String) -> [String] {
+        let presets = presets.filter { !$0.isEmpty }
+        let trimmed = current.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, !presets.contains(trimmed) else { return presets }
+        return presets + [trimmed]
     }
 }

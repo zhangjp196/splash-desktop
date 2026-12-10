@@ -54,6 +54,8 @@
 "help.verify_rows" = "Every row repeats draft output exactly. Auto lets the verify budget choose: faster, but its samples vary.";
 "verify.auto" = "Auto";
 "context.auto" = "Auto";
+"thinking_budget.none" = "No budget";
+"timeout.none" = "No limit";
 "verify.all" = "Every row";
 "field.max_concurrency" = "Max concurrency";
 "help.max_concurrency" = "Requests running or waiting at once. The server admits up to this many.";

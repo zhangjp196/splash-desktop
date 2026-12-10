@@ -411,7 +411,7 @@ struct SettingsEditor: View {
                     }
                 }
                 FieldColumn(title: L10n.string("field.decode_share"), help: L10n.string("help.decode_share")) {
-                    EditorField(text: $settings.decodeShare, prompt: "0.5", monospaced: true)
+                    DecodeShareSlider(text: $settings.decodeShare)
                 }
             }
         }
@@ -448,7 +448,7 @@ struct SettingsEditor: View {
                     .labelsHidden()
                 }
                 FieldColumn(title: L10n.string("field.thinking_token_budget"), help: L10n.string("help.thinking_token_budget")) {
-                    EditorField(text: $settings.thinkingTokenBudget, prompt: "4096", monospaced: true)
+                    ThinkingBudgetPicker(text: $settings.thinkingTokenBudget)
                 }
                 FieldColumn(title: L10n.string("field.thinking_end_text"), help: L10n.string("help.thinking_end_text")) {
                     EditorField(text: $settings.thinkingEndText, prompt: L10n.string("thinking_end.prompt"))
@@ -689,6 +689,112 @@ struct EditorNumberField: View {
                     value = min(max(value, range.lowerBound), range.upperBound)
                 }
             }
+    }
+}
+
+/// The thinking a request may use before its reasoning closes, picked from the
+/// budgets models are usually given: no budget (the server's own), then 1K up
+/// to 64K. `--thinking-token-budget` still takes any nonnegative count, so a
+/// configuration that names one of its own keeps it as an entry of the menu,
+/// and a value that only spells a preset differently (`4096` against `4K`)
+/// reads as that preset.
+struct ThinkingBudgetPicker: View {
+    @Binding var text: String
+
+    /// The budgets the menu offers, `none` first: the count in tokens, as the
+    /// option takes a bare integer.
+    static let presets = ["", "1024", "2048", "4096", "8192", "16384", "32768", "65536"]
+
+    var body: some View {
+        Picker("", selection: selection) {
+            Text(verbatim: L10n.string("thinking_budget.none")).tag("")
+            ForEach(Self.offered(text), id: \.self) { value in
+                Text(verbatim: Self.label(value)).tag(value)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+    }
+
+    /// The setting as the menu's entries spell it: a value that only spells a
+    /// preset differently reads as that preset, so the menu shows a selection
+    /// rather than nothing.
+    private var selection: Binding<String> {
+        Binding(
+            get: {
+                let trimmed = text.trimmingCharacters(in: .whitespaces)
+                guard let count = Int(trimmed) else { return "" }
+                return Self.presets.first { !$0.isEmpty && Int($0) == count } ?? trimmed
+            },
+            set: { text = $0 }
+        )
+    }
+
+    /// The presets after `none`, with a value none of them names appended so
+    /// the menu shows the budget it read.
+    static func offered(_ current: String) -> [String] {
+        let presets = presets.filter { !$0.isEmpty }
+        let trimmed = current.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, let count = Int(trimmed) else { return presets }
+        if presets.contains(where: { Int($0) == count }) { return presets }
+        return presets + [trimmed]
+    }
+
+    /// A budget for the menu, e.g. `4096` as `4K`: the round counts read
+    /// better as the multiple of 1024 they are. Anything else keeps its own
+    /// spelling.
+    static func label(_ value: String) -> String {
+        guard let tokens = Int(value), tokens > 0, tokens % 1024 == 0 else { return value }
+        return "\(tokens / 1024)K"
+    }
+}
+
+/// The decode time owed per unit of prefill time while other requests decode,
+/// as a slider from `0` (one command each, alternating) up to `2`, beside a
+/// field that still takes any nonnegative number the option accepts. Drags
+/// land on a tenth; the field reads what it holds, and a value past the
+/// slider's top is shown at the top but kept as typed until a drag replaces
+/// it.
+struct DecodeShareSlider: View {
+    @Binding var text: String
+
+    /// The most the slider covers: past it, prefill waits longer than decode
+    /// runs, which no ordinary mix wants.
+    static let maximum = 2.0
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Slider(value: slider, in: 0...Self.maximum)
+                .accessibilityLabel(Text(L10n.string("field.decode_share")))
+                .accessibilityValue(Text(Self.label(slider.wrappedValue)))
+            EditorField(text: $text, prompt: "0.5", monospaced: true)
+                .frame(width: 72)
+        }
+    }
+
+    /// The slider reads the field's number and writes what it is dragged to;
+    /// a value the field cannot read as a number reads as the default, and a
+    /// drag back to `0` writes `0`, which the option takes as one command
+    /// each.
+    private var slider: Binding<Double> {
+        Binding(
+            get: { min(Self.value(text) ?? 0.5, Self.maximum) },
+            set: { text = Self.label(( $0 * 10).rounded() / 10) }
+        )
+    }
+
+    /// The share a field's text names, or none where it names no number.
+    static func value(_ text: String) -> Double? {
+        guard let share = Double(text.trimmingCharacters(in: .whitespaces)),
+              share.isFinite, share >= 0 else { return nil }
+        return share
+    }
+
+    /// A share as the engine reads it: one decimal, `0.5`, and a whole number
+    /// as `1` rather than `1.0`.
+    static func label(_ share: Double) -> String {
+        let rounded = (share * 10).rounded() / 10
+        return rounded == rounded.rounded() ? String(Int(rounded)) : String(format: "%.1f", rounded)
     }
 }
 

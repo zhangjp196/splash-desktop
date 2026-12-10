@@ -343,6 +343,26 @@ enum SelfCheck {
             && ContextLengthPicker.label("200K") == "200K"
             && ContextLengthPicker.tokens("1M") == 1000000
             && ContextLengthPicker.tokens("128K") == 131072
+        // The thinking budget and the request timeout pick their presets the
+        // same way: a value a preset spells reads as it, and one none names
+        // is kept as its own entry.
+        passed = passed
+            && ThinkingBudgetPicker.offered("").count == ThinkingBudgetPicker.presets.count - 1
+            && ThinkingBudgetPicker.offered("4096").count == ThinkingBudgetPicker.presets.count - 1
+            && ThinkingBudgetPicker.offered("12000").last == "12000"
+            && ThinkingBudgetPicker.label("4096") == "4K"
+            && ThinkingBudgetPicker.label("12000") == "12000"
+            && RequestTimeoutPicker.offered("").count == RequestTimeoutPicker.presets.count - 1
+            && RequestTimeoutPicker.offered("30m").count == RequestTimeoutPicker.presets.count - 1
+            && RequestTimeoutPicker.offered("45m").last == "45m"
+        // The decode share's slider round-trips the shares it covers, and
+        // reads a field it cannot parse as the default rather than zero.
+        passed = passed
+            && DecodeShareSlider.value("0.5") == 0.5
+            && DecodeShareSlider.value("half") == nil
+            && DecodeShareSlider.label(0.5) == "0.5"
+            && DecodeShareSlider.label(1) == "1"
+            && DecodeShareSlider.label(1.04) == "1"
             && decoded?.maxCacheDiskWrites == ServerSettings.First.maxCacheDiskWrites
             && decoded?.lanAccess == ServerSettings.default.lanAccess
             && decoded?.allowedHosts == ServerSettings.default.allowedHosts

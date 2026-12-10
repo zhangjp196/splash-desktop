@@ -54,6 +54,8 @@
 "help.verify_rows" = "逐行会精确复现草稿输出；自动由校验预算决定，更快但结果会变化。";
 "verify.auto" = "自动";
 "context.auto" = "自动";
+"thinking_budget.none" = "不限额";
+"timeout.none" = "不限时";
 "verify.all" = "逐行";
 "field.max_concurrency" = "最大并发";
 "help.max_concurrency" = "同时运行或排队的请求数上限。";
