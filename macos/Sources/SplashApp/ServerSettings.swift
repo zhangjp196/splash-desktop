@@ -44,7 +44,7 @@ struct ServerSettings: Codable, Equatable {
     /// The reasoning levels the server accepts; the empty string is the model
     /// default and is not one of them.
     static let reasoningEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-    static let kvFormats = ["int8", "int4", "k8v4", "bf16"]
+    static let kvFormats = ["int8", "bf16", "nvfp4"]
     /// What a local target is picked as: a GGUF file (its shards beside it)
     /// with an optional vision projector, or an MLX model directory.
     static let localKinds = ["gguf", "mlx"]

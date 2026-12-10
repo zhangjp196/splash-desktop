@@ -30,9 +30,8 @@
 "field.kv" = "KV 缓存精度";
 "help.kv" = "低精度可节省内存，但可能降低回答质量，尤其是 4 位。";
 "kv.int8" = "8 位";
-"kv.int4" = "4 位";
-"kv.k8v4" = "8/4 位";
 "kv.bf16" = "BF16";
+"kv.nvfp4" = "NVFP4";
 "field.neural_engine" = "使用神经引擎";
 "field.recalibrate_ane" = "重新校准神经引擎";
 "field.max_concurrent_requests" = "引擎并发上限";

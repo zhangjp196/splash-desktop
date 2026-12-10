@@ -24,13 +24,9 @@ namespace splash::ops {
 
 // A layout's KV format, as the kernels' names hold it.
 inline std::string kernelFormat(kv::Layout layout) {
-  switch (layout.format) {
-  case kv::Format::Int8: return "q8";
-  case kv::Format::Int4: return "q4";
-  case kv::Format::K8V4: return "k8v4";
-  case kv::Format::BFloat16: return "bf16";
-  }
-  throw std::invalid_argument("invalid KV format");
+  const kv::FormatFacts *facts = kv::formatFacts(layout.format);
+  if (!facts) throw std::invalid_argument("invalid KV format");
+  return std::string(facts->kernelPrefix);
 }
 
 // The workspace of `rows` fused rows' partials and statistics.

@@ -146,11 +146,9 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
     const std::string_view option(argv[next]);
     const std::string_view value(next + 1 < argc ? argv[next + 1] : "");
     if (option == "--kv-format") {
-      if (value == "int8") result.kvFormat = kv::Format::Int8;
-      else if (value == "int4") result.kvFormat = kv::Format::Int4;
-      else if (value == "k8v4") result.kvFormat = kv::Format::K8V4;
-      else if (value == "bf16") result.kvFormat = kv::Format::BFloat16;
-      else throw UsageError("--kv-format requires int8, int4, k8v4 or bf16");
+      const std::optional<kv::Format> format = kv::parseFormat(value);
+      if (!format) throw UsageError("--kv-format requires " + kv::formatChoices());
+      result.kvFormat = *format;
     } else if (option == "--state-format") {
       if (value != "fp32" && value != "bf16")
         throw UsageError("--state-format requires fp32 or bf16");
@@ -190,6 +188,10 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       result.preventIdleSleep = value == "prevent";
     } else if (option == "--ple-memory") {
       result.pleMemory = parseStreamedSetting(option, value);
+    } else if (option == "--ple-file-cache") {
+      if (value != "on" && value != "off")
+        throw UsageError("--ple-file-cache requires on or off");
+      result.pleFileCache = value == "on";
     } else if (option == "--expert-memory") {
       result.expertMemory = parseStreamedSetting(option, value);
     } else if (option == "--expert-priority") {

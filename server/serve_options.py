@@ -588,8 +588,10 @@ class ServeOption:
     # the facts install/families.py reports: a fact of its layout, as the
     # engine gives it (experts, recurrent_state, ple_table, sparse_kv,
     # dense_ffn), or of its release (vision; reasoning_switch, its chat
-    # format's effort reaching the model, and prompt_switches_reasoning, the
-    # effort turning its reasoning on and off). None: every model.
+    # format's effort reaching the model; prompt_switches_reasoning, the
+    # effort turning its reasoning on and off; and thinking_budget, whether
+    # the prompt or the model opens the reasoning a budget caps). None:
+    # every model.
     needs: str | None = None
 
     @property
@@ -704,6 +706,23 @@ SERVE_OPTIONS = (
         needs="ple_table",
     ),
     ServeOption(
+        "--ple-file-cache",
+        "memory",
+        dict(
+            choices=("on", "off"),
+            default="off",
+            help="read the scales and biases of an MLX checkpoint's streamed "
+            "PLE table through the macOS file cache while the Mac has room "
+            "for their pages (1.28 GB of Qwen4-35B-A3B's), so that a row the "
+            "row cache lacks is one SSD read instead of three; the pages are "
+            "outside --max-memory and are dropped under memory pressure or "
+            "near the file cache's floor (default: off, every row read "
+            "uncached; a GGUF's rows read uncached either way)",
+        ),
+        engine=EngineArgument("--ple-file-cache"),
+        needs="ple_table",
+    ),
+    ServeOption(
         "--expert-memory",
         "memory",
         dict(
@@ -770,10 +789,12 @@ SERVE_OPTIONS = (
         "--kv-format",
         "memory",
         dict(
-            choices=("int8", "int4", "k8v4", "bf16"),
+            choices=("int8", "bf16", "nvfp4"),
             default="int8",
-            help="target KV cache storage (default: int8); int4 compresses keys and values, "
-            "k8v4 keeps keys in int8 and compresses values to int4, bf16 uses more memory",
+            help="target KV cache storage (default: int8); bf16 uses about "
+            "twice the memory; nvfp4, for Qwen4-35B-A3B alone, stores the "
+            "4-bit KV the model was trained with, in about 0.58 times int8's "
+            "memory",
         ),
         engine=EngineArgument("--kv-format"),
     ),
@@ -957,12 +978,12 @@ SERVE_OPTIONS = (
         dict(
             type=parse_thinking_token_budget,
             metavar="N",
-            help="thinking tokens of a thinking request that sets no "
+            help="thinking tokens of a request that sets no "
             "thinking_token_budget, after which its thinking closes (default: "
             "SPLASH_THINKING_TOKEN_BUDGET, else no cap)",
         ),
         environment="SPLASH_THINKING_TOKEN_BUDGET",
-        needs="prompt_switches_reasoning",
+        needs="thinking_budget",
     ),
     ServeOption(
         "--strict-thinking",
@@ -1030,12 +1051,13 @@ SERVE_OPTIONS = (
             metavar="TEXT",
             help="text that ends thinking where a thinking budget runs out, such "
             "as a sentence that turns to the answer, then </think> as its last "
-            f"token; at most {MAX_THINKING_END_TOKENS} tokens (default: "
+            "token, which stands for the model's own close of thinking (Inkling "
+            f"2's <|end_message|>); at most {MAX_THINKING_END_TOKENS} tokens (default: "
             "SPLASH_THINKING_END_TEXT, else the close the chat template writes "
             "after a reasoning)",
         ),
         environment="SPLASH_THINKING_END_TEXT",
-        needs="prompt_switches_reasoning",
+        needs="thinking_budget",
     ),
     ServeOption(
         "--chat-template-file",
@@ -1191,7 +1213,7 @@ SERVE_OPTIONS = (
             "less time to the first token) and Q8_0 ones, rotated PQ2_0 decode "
             "and attention over the INT8 KV cache; bf16 keeps every activation "
             "bf16, for evaluations and bf16 parity (default: the model's: bf16 "
-            "for Inkling-2, whose prompts gain little from auto, and auto for "
+            "for Inkling-2 and Qwen4-35B-A3B, and auto for "
             "every other model)",
         ),
         engine=EngineArgument("--activations"),

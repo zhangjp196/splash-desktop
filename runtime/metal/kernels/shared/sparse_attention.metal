@@ -6,7 +6,7 @@
 // block masks make, and the split and reduce entries that attend through
 // them, for the GQA groups of twelve and eight over two KV heads on a KV
 // layout that keeps values token-major (Qwen3.8-Flash-Next's and
-// Qwen4-35B-A3B's).
+// Qwen4-35B-A3B's), in INT8 and BF16, and Qwen4-35B-A3B's in NVFP4 too.
 
 // Threadgroup per tile, group.x the tile and group.y the sequence
 // (SplashAttentionBlockListParams), whose rows are its entry of the
@@ -226,14 +226,10 @@ SPARSE_SPLIT(attention_q8_sparse_kv2_g8_vt, 2, 8, 256, int8_t)
 SPARSE_SPLIT(attention_bf16_sparse_kv2_g8_vt, 2, 8, 256, bfloat)
 SPARSE_LOCATED_SPLIT(attention_q8_sparse_located_kv2_g8_vt, 2, 8, 256, int8_t)
 SPARSE_LOCATED_SPLIT(attention_bf16_sparse_located_kv2_g8_vt, 2, 8, 256, bfloat)
-#define PACKED_SPARSE(Prefix, Type) \
-  SPARSE_SPLIT(attention_##Prefix##_sparse_kv2_g12_vt, 2, 12, 256, Type) \
-  SPARSE_LOCATED_SPLIT(attention_##Prefix##_sparse_located_kv2_g12_vt, 2, 12, 256, Type) \
-  SPARSE_SPLIT(attention_##Prefix##_sparse_kv2_g8_vt, 2, 8, 256, Type) \
-  SPARSE_LOCATED_SPLIT(attention_##Prefix##_sparse_located_kv2_g8_vt, 2, 8, 256, Type)
-PACKED_SPARSE(q4, SplashKvInt4)
-PACKED_SPARSE(k8v4, SplashKvK8V4)
-#undef PACKED_SPARSE
+// NVFP4, the KV format Qwen4-35B-A3B was trained with (kv_nvfp4.h), its
+// alone.
+SPARSE_SPLIT(attention_nvfp4_sparse_kv2_g8_vt, 2, 8, 256, SplashKvNvfp4)
+SPARSE_LOCATED_SPLIT(attention_nvfp4_sparse_located_kv2_g8_vt, 2, 8, 256, SplashKvNvfp4)
 #undef SPARSE_LOCATED_SPLIT
 #undef SPARSE_SPLIT
 #undef SPARSE_SPLIT_BODY

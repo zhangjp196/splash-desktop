@@ -2,7 +2,7 @@
 // parity checks against another engine fed the same token ids.
 //
 //   teacher-logits METALLIB MODEL_ROOT TOKENS OUTPUT --window END:ROWS [--window END:ROWS...]
-//                  [--kv-format int8|int4|k8v4|bf16] [--state-format fp32|bf16] [--activations auto|bf16]
+//                  [--kv-format int8|bf16|nvfp4] [--state-format fp32|bf16] [--activations auto|bf16]
 //                  [--weights original|auto] [--expert-memory SIZE] [--ple-memory SIZE] [--captures yes]
 //                  [--draft yes] [--captured-rows FILE]
 //
@@ -255,11 +255,6 @@ void runWindow(model::Runtime &executor, std::span<const uint32_t> tokens, Windo
 
   const std::string path = output + "-" + std::to_string(window.end) + ".f32";
   logits.write(path);
-  const std::string tokenPath = path + ".tokens.u32";
-  std::ofstream tokenFile(tokenPath, std::ios::binary);
-  tokenFile.write(reinterpret_cast<const char *>(tokens.data()),
-                  static_cast<std::streamsize>((window.end + 1) * sizeof(uint32_t)));
-  require(static_cast<bool>(tokenFile), "cannot write " + tokenPath);
   std::printf("window end=%u rows=%u prefill_s=%.1f decode_s=%.1f nll=%.4f top1_true=%.4f -> %s\n", window.end,
               window.rows + 1, prefillSeconds, totalSeconds - prefillSeconds, logits.meanNegativeLogLikelihood(),
               logits.accuracy(), path.c_str());
@@ -273,7 +268,7 @@ int main(int argc, char **argv) {
     try {
       if (argc < 5) {
         std::cerr << "usage: teacher-logits METALLIB MODEL_ROOT TOKENS OUTPUT --window END:ROWS "
-                     "[--window END:ROWS...] [--kv-format int8|int4|k8v4|bf16] [--state-format fp32|bf16] "
+                     "[--window END:ROWS...] [--kv-format int8|bf16|nvfp4] [--state-format fp32|bf16] "
                      "[--activations auto|bf16] [--weights original|auto] [--expert-memory SIZE] [--ple-memory SIZE] "
                      "[--captures yes] "
                      "[--draft yes] [--captured-rows FILE]\n";
@@ -301,11 +296,9 @@ int main(int argc, char **argv) {
           (option == "--captures" ? captures : draft) = true;
         }
         else if (option == "--kv-format") {
-          if (value == "int8") format = kv::Format::Int8;
-          else if (value == "int4") format = kv::Format::Int4;
-          else if (value == "k8v4") format = kv::Format::K8V4;
-          else if (value == "bf16") format = kv::Format::BFloat16;
-          else throw std::invalid_argument("--kv-format takes int8, int4, k8v4 or bf16");
+          const std::optional<kv::Format> parsed = kv::parseFormat(value);
+          if (!parsed) throw std::invalid_argument("--kv-format takes " + kv::formatChoices());
+          format = *parsed;
         } else if (option == "--state-format") {
           if (value != "fp32" && value != "bf16")
             throw std::invalid_argument("--state-format takes fp32 or bf16");
@@ -331,6 +324,8 @@ int main(int argc, char **argv) {
       // Streamed weights read on a pool of SSD readers, as the engine's do.
       loadOptions.readers = std::make_shared<model::SsdReaders>(model::kSsdReaders);
       const model::ModelDescriptor descriptor = model::inspectModelRoot(root);
+      if (const std::optional<std::string> refusal = model::kvFormatRefusal(descriptor, format))
+        throw std::invalid_argument(*refusal);
       model::LoadedModel model = model::loadModel(backend, root, descriptor, loadOptions);
       ops::ExecutionPlans operators(backend.capabilities(), int8Activations.value_or(descriptor.activations()));
       const uint32_t vocabulary =

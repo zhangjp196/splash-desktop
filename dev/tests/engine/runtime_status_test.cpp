@@ -399,17 +399,17 @@ void testCleanRuntimeStatus(const char *goldenPath) {
   require(bf16Status.find("\"format\":\"bf16\"") != std::string::npos &&
               bf16Status.find("\"scale_type\":\"none\"") != std::string::npos,
           "BF16 cache identity advertised INT8 storage");
-  for (const auto &[format, name, quantization] : {
-           std::tuple{kv::Format::Int4, "int4", "symmetric_int4"},
-           std::tuple{kv::Format::K8V4, "k8v4", "symmetric_k8v4"}}) {
-    StatusInputs quantized = status;
-    quantized.identity.kvLayout.format = format;
-    const std::string actual = quantized.json();
-    require(actual.find(std::string("\"format\":\"") + name + "\"") != std::string::npos &&
-                actual.find(std::string("\"quantization\":\"") + quantization + "\"") != std::string::npos &&
-                actual.find("\"scale_type\":\"float32\"") != std::string::npos,
-            "four-bit cache identity did not describe its storage");
-  }
+
+  // Qwen4-35B-A3B's NVFP4 pages: its storage, quantization and E4M3 scales;
+  // INT8's and BF16's documents as they were (the golden, above).
+  StatusInputs nvfp4 = status;
+  nvfp4.identity.kvLayout =
+      kv::Layout{10, 2, 256, kv::Format::Nvfp4, 128, true, 0, 0, kv::Reads::SelectedBlocks};
+  const std::string nvfp4Status = nvfp4.json();
+  require(nvfp4Status.find("\"dtype\":\"e2m1_e4m3_scale_per_16_k_token_major_v_token_major\"") != std::string::npos &&
+              nvfp4Status.find("\"format\":\"nvfp4\",\"quantization\":\"e2m1_block16\",\"scale_type\":\"float8_e4m3\","
+                               "\"key_layout\":\"token_major\",\"value_layout\":\"token_major\"") != std::string::npos,
+          "NVFP4 cache identity advertised another storage");
   // YaRN's factor, to the digits that read back as it, as a context of a
   // million tokens takes it, and its original window, which every key went
   // through; the rest of the document keeps its precision.

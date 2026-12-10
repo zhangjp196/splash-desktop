@@ -147,8 +147,9 @@ OPTIONS = {
         ("", "q8", "published", "16bit", "bf16"),
     ),
     "--kv-format": values(
-        "--kv-format", {name: name for name in ("int8", "int4", "k8v4", "bf16")},
-        ("fp16", "8k4v", "q4"),
+        "--kv-format",
+        {"int8": "int8", "bf16": "bf16", "nvfp4": "nvfp4"},
+        ("fp16", "fp4"),
     ),
     "--state-format": values(
         "--state-format", {"fp32": "fp32", "bf16": "bf16"}, ("fp16", "int8")
@@ -180,6 +181,9 @@ OPTIONS = {
             "0.75G": 768 * 1024**2,
         },
         ("0", "bad", "-2G", ".5G"),
+    ),
+    "--ple-file-cache": values(
+        "--ple-file-cache", {"off": "off", "on": "on"}, ("", "auto", "ON", "true")
     ),
     "--expert-memory": values(
         "--expert-memory",

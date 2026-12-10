@@ -207,11 +207,11 @@ def validate_status(status: dict, kv_format: str | None = None) -> None:
     identity = status.get("identity", {})
     kv = kv_identity(identity)
     actual = kv.get("format")
+    # Each format's quantization and scale type, as /status names them.
     formats = {
         "int8": ("symmetric_int8", "float32"),
-        "int4": ("symmetric_int4", "float32"),
-        "k8v4": ("symmetric_k8v4", "float32"),
         "bf16": ("none", "none"),
+        "nvfp4": ("e2m1_block16", "float8_e4m3"),
     }
     require(actual in formats, "unknown KV format")
     if kv_format is not None:
@@ -862,7 +862,8 @@ def run(port: int, model: str) -> None:
     if switch:
         run_thinking_budget_under_grammar(port, model, schema)
     else:
-        # A budget caps only thinking the generation prompt opened.
+        # The check needs reasoning at every budget, which a model that
+        # opens its reasoning itself may leave out.
         print(
             "thinking budget under a grammar: skipped, the model opens its "
             "reasoning itself",
@@ -1831,7 +1832,9 @@ def add_server_arguments(parser):
         "--max-concurrent-requests)",
     )
     parser.add_argument("--max-image-pixels", type=int)
-    parser.add_argument("--kv-format", choices=("int8", "int4", "k8v4", "bf16"), default="int8")
+    parser.add_argument(
+        "--kv-format", choices=("int8", "bf16", "nvfp4"), default="int8"
+    )
     parser.add_argument(
         "--cached-states",
         choices=("int8", "exact"),

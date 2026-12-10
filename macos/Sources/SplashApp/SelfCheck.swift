@@ -54,9 +54,9 @@ enum SelfCheck {
             sample.requestTimeout = "30m"
             sample.thinkingTokenBudget = "4096"
             sample.decodeShare = "0.5"
-            // The four-bit formats warn about answer quality: render the
-            // serving page with one chosen so the warning stays in the check.
-            sample.kvFormat = "int4"
+            // Render the serving page with a non-default KV format chosen, so
+            // the picker's selected state stays in the check.
+            sample.kvFormat = "nvfp4"
             for section in SettingsSection.allCases {
                 write(
                     SettingsEditor(settings: .constant(sample), baseline: sample, section: section),
@@ -580,13 +580,13 @@ enum SelfCheck {
             var shared = reloaded.newConfig()
             shared.settings.modelDirectory = "/tmp/selfcheck-shared"
             shared.settings.port = 1111
-            shared.settings.kvFormat = "int4"
+            shared.settings.kvFormat = "nvfp4"
             shared.settings.maxConcurrency = 12
             reloaded.save(shared)
             passed = passed
                 && reloaded.global.port == 9311
                 && reloaded.settings.port == 9311
-                && reloaded.kvFormat == "int4"
+                && reloaded.kvFormat == "nvfp4"
                 && reloaded.maxConcurrency == 12
             // A named configuration serves its name, so renaming it changes the
             // name a client fetches; --model keeps the local/ ID either way.
@@ -600,7 +600,7 @@ enum SelfCheck {
             passed = passed
                 && afterApply.global.port == 9311
                 && afterApply.settings.modelDirectory == "/tmp/selfcheck-shared"
-                && afterApply.kvFormat == "int4"
+                && afterApply.kvFormat == "nvfp4"
                 && afterApply.maxConcurrency == 12
             library.saveConfigs([])
             library.saveActive(nil)

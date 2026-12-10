@@ -49,6 +49,7 @@ static_assert(SPLASH_ATTENTION_TILE_ROWS == 8, "a tile's parts divide its eight 
 // tile's list, and a list spreads over at least SPLASH_SPARSE_MINIMUM_SPLITS
 // splits while it gives each a partition unit, so that a lane's split count
 // follows its own list, not its history.
+#define SPLASH_SPARSE_PARTITION_BLOCKS 8u
 #define SPLASH_SPARSE_SPLIT_BLOCKS 48u
 #define SPLASH_SPARSE_MINIMUM_SPLITS 32u
 
@@ -196,18 +197,16 @@ static_assert(sizeof(SplashKvPathCommitParams) == 8 + 4 * SPLASH_MAXIMUM_BATCH_W
 // addStageLayer): pages of the pool's layer from first_page on, a threadgroup
 // each, reached through a page table, copied to the same pages of a staging
 // table, whose storage holds that one layer; a pool entry that is
-// SPLASH_KV_PAGE_ABSENT is left to the reads that fill it. Each data and
-// scale size is a page's bytes of the corresponding tensor (zero scale bytes
+// SPLASH_KV_PAGE_ABSENT is left to the reads that fill it. data_bytes and
+// scale_bytes are a page's bytes of one tensor of the layer (zero scale bytes
 // for BF16).
 struct SplashKvStageParams {
   SplashKvLayer pool;
   SplashKvLayer staged;
   uint32_t first_page;
-  uint32_t key_data_bytes;
-  uint32_t key_scale_bytes;
-  uint32_t value_data_bytes;
-  uint32_t value_scale_bytes;
+  uint32_t data_bytes;
+  uint32_t scale_bytes;
 };
 
-static_assert(sizeof(SplashKvStageParams) == 36,
-              "KV stage parameters are 36 bytes on both sides");
+static_assert(sizeof(SplashKvStageParams) == 28,
+              "KV stage parameters are 28 bytes on both sides");

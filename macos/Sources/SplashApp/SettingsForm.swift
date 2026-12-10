@@ -354,18 +354,11 @@ struct SettingsEditor: View {
                 FieldColumn(title: L10n.string("field.kv"), help: L10n.string("help.kv")) {
                     Picker("", selection: $settings.kvFormat) {
                         Text(verbatim: L10n.string("kv.int8")).tag("int8")
-                        Text(verbatim: L10n.string("kv.int4")).tag("int4")
-                        Text(verbatim: L10n.string("kv.k8v4")).tag("k8v4")
                         Text(verbatim: L10n.string("kv.bf16")).tag("bf16")
+                        Text(verbatim: L10n.string("kv.nvfp4")).tag("nvfp4")
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    if settings.kvFormat == "int4" || settings.kvFormat == "k8v4" {
-                        Text(L10n.string("help.kv"))
-                            .font(.system(size: 10))
-                            .foregroundStyle(SplashPalette.amber)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
                 FieldColumn(title: L10n.string("field.state_format"), help: L10n.string("help.state_format")) {
                     Picker("", selection: $settings.stateFormat) {

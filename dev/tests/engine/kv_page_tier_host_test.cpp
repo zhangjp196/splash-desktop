@@ -441,6 +441,11 @@ void teardown(const std::shared_ptr<model::SsdReaders> &readers, kv::Layout layo
 int main() {
   try {
     const auto readers = std::make_shared<model::SsdReaders>(model::kSsdReaders);
+    // Qwen4-35B-A3B's NVFP4 pages, whose slots hold block records too.
+    for (const kv::Layout layout : {kv::Layout{10, 2, 256, kv::Format::Nvfp4, 128, true, 0, 0, kv::Reads::SelectedBlocks}}) {
+      roundTrips(readers, layout);
+      teardown(readers, layout);
+    }
     for (const kv::Format format : {kv::Format::Int8, kv::Format::BFloat16}) {
       // Qwen3.6-35B's layout, which keeps its spans' order, a windowed one,
       // and Qwen3.8-Flash-Next's, whose slots hold block records.
@@ -454,14 +459,6 @@ int main() {
       }
       windowedCopiesAreTwoParts(readers, format);
       aPartThatFailsFailsItsCopy(readers, format);
-    }
-    // Packed pages exercise real SSD transfers in dense, windowed, and
-    // block-record layouts, including Index-only restores.
-    for (const kv::Format format : {kv::Format::Int4, kv::Format::K8V4}) {
-      for (const kv::Layout layout : {kv::Layout{10, 2, 256, format},
-                                      kv::Layout{6, 2, 256, format, 0, false, 512, 0b010110},
-                                      kv::Layout{12, 2, 256, format, 128, true, 0, 0, kv::Reads::SelectedBlocks}})
-        roundTrips(readers, layout);
     }
   } catch (const std::exception &error) {
     std::cerr << "kv page tier host tests failed: " << error.what() << '\n';

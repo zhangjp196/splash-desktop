@@ -8,7 +8,8 @@
 // a SplashLaneRows a sequence).
 
 // W: the q/k norm weights' stored type (float: a GGUF's F32 norms, _f32);
-// CacheElement and ValuesTokenMajor: the layer's pages' (int8_t for q8_, and
+// CacheElement and ValuesTokenMajor: the layer's pages' (int8_t for q8_,
+// SplashKvNvfp4 for nvfp4_, and
 // token-major values for the selected blocks' readers); HeadDim, RotaryPairs
 // and Gated: full_qkv_storage_phase's. A sequence's page table is its binding
 // among the eight (SPLASH_LANE_BINDING).
@@ -73,15 +74,15 @@
   ATTENTION_QKV(attention_q8_qkv##Suffix, QHeads, KHeads, HeadDim, RotaryPairs, Gated, W, int8_t,               \
                 ValuesTokenMajor)                                                                            \
   ATTENTION_QKV(attention_bf16_qkv##Suffix, QHeads, KHeads, HeadDim, RotaryPairs, Gated, W, bfloat,             \
-                ValuesTokenMajor)                                                                            \
-  ATTENTION_QKV(attention_q4_qkv##Suffix, QHeads, KHeads, HeadDim, RotaryPairs, Gated, W, SplashKvInt4, ValuesTokenMajor) \
-  ATTENTION_QKV(attention_k8v4_qkv##Suffix, QHeads, KHeads, HeadDim, RotaryPairs, Gated, W, SplashKvK8V4, ValuesTokenMajor)
+                ValuesTokenMajor)
 ATTENTION_QKV_FORMATS(, 24, 4, 256, 32, true, bfloat, false)
 ATTENTION_QKV_FORMATS(_kv2_g8, 16, 2, 256, 32, true, bfloat, false)
 ATTENTION_QKV_FORMATS(_f32, 24, 4, 256, 32, true, float, false)
 ATTENTION_QKV_FORMATS(_kv2_g8_f32, 16, 2, 256, 32, true, float, false)
 ATTENTION_QKV_FORMATS(_kv2_g12_vt_f32, 24, 2, 256, 32, true, float, true)
 ATTENTION_QKV_FORMATS(_kv2_g8_vt_f32, 16, 2, 256, 32, true, float, true)
+// Qwen4-35B-A3B's NVFP4 pages (kv_nvfp4.h), its alone.
+ATTENTION_QKV(attention_nvfp4_qkv_kv2_g8_vt_f32, 16, 2, 256, 32, true, float, SplashKvNvfp4, true)
 ATTENTION_QKV_FORMATS(_kv2_g16, 32, 2, 256, 32, true, bfloat, false)
 ATTENTION_QKV_FORMATS(_kv2_g16_f32, 32, 2, 256, 32, true, float, false)
 // Four KV heads of 128 dimensions without an output gate, their whole heads
@@ -89,8 +90,6 @@ ATTENTION_QKV_FORMATS(_kv2_g16_f32, 32, 2, 256, 32, true, float, false)
 ATTENTION_QKV_FORMATS(_kv4_g8_d128_f32, 32, 4, 128, 64, false, float, false)
 ATTENTION_QKV_NOPE(attention_q8_qkv_kv4_g8_d128_nope_f32, 32, 4, 128, false, float, int8_t, false)
 ATTENTION_QKV_NOPE(attention_bf16_qkv_kv4_g8_d128_nope_f32, 32, 4, 128, false, float, bfloat, false)
-ATTENTION_QKV_NOPE(attention_q4_qkv_kv4_g8_d128_nope_f32, 32, 4, 128, false, float, SplashKvInt4, false)
-ATTENTION_QKV_NOPE(attention_k8v4_qkv_kv4_g8_d128_nope_f32, 32, 4, 128, false, float, SplashKvK8V4, false)
 #undef ATTENTION_QKV_FORMATS
 #undef ATTENTION_QKV_NOPE
 #undef ATTENTION_QKV

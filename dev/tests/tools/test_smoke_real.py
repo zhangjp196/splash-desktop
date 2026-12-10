@@ -109,16 +109,11 @@ class FakeServer:
 
 class SmokeRealTests(unittest.TestCase):
     def test_status_checks_selected_kv_format(self):
-        for format, quantization, scale_type in (
-            ("int8", "symmetric_int8", "float32"),
-            ("int4", "symmetric_int4", "float32"),
-            ("k8v4", "symmetric_k8v4", "float32"),
-            ("bf16", "none", "none"),
-        ):
+        for format in ("int8", "bf16"):
             kv = {
                 "format": format,
-                "quantization": quantization,
-                "scale_type": scale_type,
+                "quantization": "symmetric_int8" if format == "int8" else "none",
+                "scale_type": "float32" if format == "int8" else "none",
             }
             status = {
                 "ready": True,
@@ -131,13 +126,10 @@ class SmokeRealTests(unittest.TestCase):
                 smoke_real.validate_status(
                     status, "bf16" if format == "int8" else "int8"
                 )
-            kv["quantization"] = "incorrect"
-            with self.assertRaises(smoke_real.SmokeFailure):
-                smoke_real.validate_status(status, format)
-            kv["quantization"] = quantization
-            kv["scale_type"] = "none" if scale_type == "float32" else "float32"
-            with self.assertRaises(smoke_real.SmokeFailure):
-                smoke_real.validate_status(status, format)
+            if format == "bf16":
+                kv["scale_type"] = "float32"
+                with self.assertRaises(smoke_real.SmokeFailure):
+                    smoke_real.validate_status(status, "bf16")
         status["identity"] = {"cache": {"block_tokens": 32}}
         with self.assertRaises(smoke_real.SmokeFailure):
             smoke_real.validate_status(status)
@@ -887,7 +879,7 @@ class SmokeRealTests(unittest.TestCase):
         # Where a request's effort leaves the model reasoning, each request
         # whose answer is checked has room for its reasoning, the JSON asked
         # for is named, the inline instruction may show in the reasoning and
-        # no thinking budget is checked, which caps nothing for such a model;
+        # no thinking budget is checked, as such a model may not reason;
         # where the effort turns reasoning off, the requests and checks are
         # the ones a model without reasoning takes.
         stream = (

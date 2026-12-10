@@ -84,6 +84,8 @@ struct NativeArguments final {
   // (RuntimeResourcesConfig::pleMemory, expertMemory).
   StreamedSetting pleMemory;
   StreamedSetting expertMemory;
+  // --ple-file-cache on|off (RuntimeResourcesConfig::pleFileCache).
+  bool pleFileCache = false;
   // --expert-priority: a path of a profile of each block's most-routed
   // experts (model/ExpertPriorityProfile.hpp), empty for none.
   std::string expertPriorityProfile;
