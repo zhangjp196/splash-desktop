@@ -491,8 +491,16 @@ void Linear::addGgufPrefill(metal::CommandGraph &graph, const LinearBuffers &b,
       bindings.push_back(b.output);
       // A grid that leaves cores idle runs the narrow tile (prefillColumns).
       const uint32_t tile = prefillColumns(calibration_, w.rows, columns, k);
+      // The kernel finds a segment from the tiles before it (gguf_segments.h
+      // GGUF_SEGMENT_INDEX), each segment's own columns' whole tiles, so the
+      // grid is their sum: the columns past the segments, a projection wider
+      // than them, go to no tile. A grid of the whole width would run the
+      // last segment's planes over them, and on the narrow tile, half as
+      // wide, that difference reaches back over the segment's own columns.
+      uint32_t columnTiles = 0;
+      for (size_t i = 0; i < group.size(); ++i) columnTiles += params.cols[i] / tile;
       graph.add(prefillKernel(group.front()->name(), epilogue) + (tile == GGUF_TILE_COLUMNS ? "" : "_n32"),
-                std::move(bindings), params, {rowTiles, columns / tile, 1}, {GGUF_PREFILL_THREADS, 1, 1});
+                std::move(bindings), params, {rowTiles, columnTiles, 1}, {GGUF_PREFILL_THREADS, 1, 1});
     }
     return;
   }
