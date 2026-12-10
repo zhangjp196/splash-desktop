@@ -43,7 +43,7 @@
 "field.max_memory" = "最大内存";
 "help.max_memory" = "权重、KV 缓存与计算共用的预算，默认 28G。";
 "field.max_context" = "最大上下文";
-"help.max_context" = "引擎规划的上下文长度：默认 204800，最高 1M。";
+"help.max_context" = "引擎规划的上下文长度：默认 204800，最高 1M；超过模型原生窗口会开启 YaRN，静态生效并改变各长度下的回答，仅在确有需要时选。";
 "field.expert_memory" = "专家驻留";
 "help.expert_memory" = "MoE 目标的专家驻留内存：留空自动规划，off 全部载入。";
 "field.ple_memory" = "PLE 表";
@@ -53,6 +53,7 @@
 "field.verify_rows" = "草稿校验";
 "help.verify_rows" = "逐行会精确复现草稿输出；自动由校验预算决定，更快但结果会变化。";
 "verify.auto" = "自动";
+"context.auto" = "自动";
 "verify.all" = "逐行";
 "field.max_concurrency" = "最大并发";
 "help.max_concurrency" = "同时运行或排队的请求数上限。";

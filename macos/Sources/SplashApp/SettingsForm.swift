@@ -306,7 +306,7 @@ struct SettingsEditor: View {
                     MemorySizeField(text: $settings.maxMemory, cap: .budget, prompt: "28G")
                 }
                 FieldColumn(title: L10n.string("field.max_context"), help: L10n.string("help.max_context")) {
-                    EditorField(text: $settings.maxContext, prompt: "204800", monospaced: true)
+                    ContextLengthPicker(text: $settings.maxContext)
                 }
             }
         }
@@ -731,6 +731,84 @@ enum MemoryCap {
 
     /// The cap as the engine reads a size, such as `43.2G`.
     var label: String { MemorySizeField.label(gigabytes) }
+}
+
+/// The context the engine plans for, picked from the lengths a model serves
+/// rather than typed: `auto` (the native window when memory holds it), then
+/// the round sizes up to the runtime's 1M ceiling. `--max-context` still takes
+/// any count, so a value read from a configuration that names one of its own
+/// (an older `100K`, say) is offered beside the presets and kept as it is; it
+/// is dropped once the user picks another. `auto` writes an empty setting,
+/// which is what the option leaves out.
+struct ContextLengthPicker: View {
+    @Binding var text: String
+
+    /// The sizes the menu offers, `auto` first: `--max-context`'s own syntax,
+    /// `K` for 1024 tokens and `M` for a million. Each is written the way the
+    /// menu shows it, so the default `204800` reads `200K` and no two entries
+    /// name one length.
+    static let presets = ["", "32K", "64K", "128K", "200K", "256K", "512K", "1M"]
+
+    var body: some View {
+        Picker("", selection: selection) {
+            Text(verbatim: L10n.string("context.auto")).tag("")
+            ForEach(Self.offered(text), id: \.self) { value in
+                Text(verbatim: Self.label(value)).tag(value)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+    }
+
+    /// The setting as the menu's entries spell it: a value that only spells a
+    /// preset differently reads as that preset, so the menu shows a selection
+    /// rather than nothing.
+    private var selection: Binding<String> {
+        Binding(
+            get: {
+                let trimmed = text.trimmingCharacters(in: .whitespaces)
+                guard let count = Self.tokens(trimmed) else { return "" }
+                return Self.presets.first { !$0.isEmpty && Self.tokens($0) == count } ?? trimmed
+            },
+            set: { text = $0 }
+        )
+    }
+
+    /// The presets after `auto`, with a value none of them names appended so
+    /// the menu shows the setting it read. A value that only spells a preset
+    /// differently (`204800` against `200K`) names that preset, so a
+    /// configuration written before the menu existed does not add a second
+    /// entry of one length.
+    static func offered(_ current: String) -> [String] {
+        let presets = presets.filter { !$0.isEmpty }
+        let trimmed = current.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return presets }
+        let count = tokens(trimmed)
+        if count != nil, presets.contains(where: { tokens($0) == count }) { return presets }
+        return presets + [trimmed]
+    }
+
+    /// The tokens a spelling names, from `--max-context`'s own units: `K` is
+    /// 1024 tokens and `M` a million, a bare number is itself, and anything
+    /// else is none.
+    static func tokens(_ value: String) -> Int? {
+        if let count = Int(value) { return count }
+        guard let unit = value.last, let count = Int(value.dropLast()), count > 0 else { return nil }
+        switch unit {
+        case "K", "k": return count * 1024
+        case "M", "m": return count * 1000000
+        default: return nil
+        }
+    }
+
+    /// A preset's tokens for the menu, e.g. `204800` as `200K`: the round
+    /// sizes read better as the multiple of 1024 they are. A value that is
+    /// not a whole number of K keeps its own spelling.
+    static func label(_ value: String) -> String {
+        guard let tokens = Int(value), tokens > 0 else { return value }
+        if tokens % 1024 == 0, tokens / 1024 <= 1024 { return "\(tokens / 1024)K" }
+        return value
+    }
 }
 
 /// A memory size the user can drag or type: a slider up to the share of the

@@ -329,6 +329,20 @@ enum SelfCheck {
             && decoded?.recalibrateANE == ServerSettings.First.recalibrateANE
             && decoded?.samplingDefaults == ServerSettings.First.samplingDefaults
             && decoded?.diskCache == ServerSettings.First.diskCache
+        // The context picker offers its presets after `auto`, and keeps a
+        // length no preset names — an older configuration's `64K` above — as
+        // an entry of its own, so the menu shows the setting rather than
+        // silently reading as the first preset.
+        passed = passed
+            && ContextLengthPicker.offered("").count == ContextLengthPicker.presets.count - 1
+            // `204800` spells the `200K` preset: no second entry of one length.
+            && ContextLengthPicker.offered("204800").count == ContextLengthPicker.presets.count - 1
+            // `100K` names no preset, so the menu keeps it as its own entry.
+            && ContextLengthPicker.offered("100K").count == ContextLengthPicker.presets.count
+            && ContextLengthPicker.offered("100K").last == "100K"
+            && ContextLengthPicker.label("200K") == "200K"
+            && ContextLengthPicker.tokens("1M") == 1000000
+            && ContextLengthPicker.tokens("128K") == 131072
             && decoded?.maxCacheDiskWrites == ServerSettings.First.maxCacheDiskWrites
             && decoded?.lanAccess == ServerSettings.default.lanAccess
             && decoded?.allowedHosts == ServerSettings.default.allowedHosts

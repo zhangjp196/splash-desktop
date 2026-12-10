@@ -43,7 +43,7 @@
 "field.max_memory" = "Max memory";
 "help.max_memory" = "The budget for weights, KV cache and compute. The default is 28G.";
 "field.max_context" = "Max context";
-"help.max_context" = "The context the engine plans for: 204800 by default, up to 1M.";
+"help.max_context" = "The context the engine plans for: 204800 by default, up to 1M. Past the model's native window a model with YaRN turns it on, which is static and changes answers at every length, so pass more only when a request needs it.";
 "field.expert_memory" = "Routed experts";
 "help.expert_memory" = "How much of a MoE target's routed expert store stays in memory. Empty plans automatically; off loads every expert.";
 "field.ple_memory" = "PLE table";
@@ -53,6 +53,7 @@
 "field.verify_rows" = "Draft verification";
 "help.verify_rows" = "Every row repeats draft output exactly. Auto lets the verify budget choose: faster, but its samples vary.";
 "verify.auto" = "Auto";
+"context.auto" = "Auto";
 "verify.all" = "Every row";
 "field.max_concurrency" = "Max concurrency";
 "help.max_concurrency" = "Requests running or waiting at once. The server admits up to this many.";
