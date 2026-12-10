@@ -156,7 +156,6 @@
 "live.weights.caption" = "空闲 %d 秒释放";
 "live.weights.caption_off" = "空闲卸载已关闭";
 "live.weights.caption_restores" = "%@ · 已恢复 %d 次";
-"live.disk_cache" = "磁盘缓存";
 "live.caption.disk_cache_off" = "已关闭：前缀只留在内存";
 "live.caption.disk_cache_on" = "已开启：前缀可跨重启保留";
 "live.hit_rate" = "请求级缓存命中率";
@@ -223,13 +222,15 @@
 "overview.metric.cpu" = "CPU";
 "overview.metric.cache_hit" = "缓存命中";
 "overview.metric.temperature" = "温度";
+"overview.metric.delay" = "响应延迟";
 "overview.caption.avg_peak" = "均值 %@ · 峰值 %@";
-"overview.caption.active" = "排队 %d · 等待 %d";
+"overview.caption.queued" = "排队 %d";
+"live.caption.outcomes_completed" = "完成 %d · 取消 %d";
 "overview.caption.budget_peak" = "预算 %@ · 峰值 %@";
 "overview.caption.system_cpu" = "系统整体利用率";
-"overview.caption.disk_quota" = "配额 %@";
-"overview.caption.cache" = "KV 磁盘 %@ · 状态 %@";
-"overview.caption.heat" = "热压 %@ · CPU %@ · GPU %@";
+"overview.caption.cache_disk" = "磁盘 %@ / %@";
+"overview.caption.cache_reuse" = "复用 %@ · 命中 %@";
+"overview.caption.delay" = "每字间隔 %@ ms · %d 次采样";
 "overview.caption.duty" = "有效 %@ · 等待 %d 次";
 "overview.waiting.title" = "还没有引擎状态";
 "overview.waiting.description" = "启动服务后，吞吐、请求、内存与散热会集中显示在这里。";
@@ -248,6 +249,7 @@
 "help.legacy_upstream" = "这条配置来自旧的在线模式。现在面板只服务本地模型：请先用「下载模型」把它拉到本地，再在这里选为目标。";
 "help.draft_folder" = "DFlash2 草稿的文件夹；本地模型没有它就无法启动。";
 "download.base.default" = "Hugging Face 默认目录（在用户主目录下）";
+"settings.footnote.download_base" = "留空时的下载目录：%@";
 "download.base.choose" = "选择 base 目录";
 "download.base.reset" = "改回 Hugging Face 默认目录";
 "download.done.help" = "在模型设置里选择此装配目录。";
@@ -302,7 +304,6 @@
 "config.needs_draft" = "本地模型需要 DFlash2 草稿：选择它的文件夹，或者直接用 Hub 缓存里的那一份。";
 "models.draft_missing" = "缺少 draft";
 "config.group.mode" = "要服务什么";
-"config.review" = "启动时";
 "config.review.local" = "仅本机";
 "config.review.lan" = "局域网";
 "config.review.context" = "%@ 上下文";
@@ -374,11 +375,6 @@
 "thermal.settings.hottest" = "最高温度";
 "thermal.settings.fans" = "风扇";
 "thermal.settings.readings_hint" = "完整读数见运行概览";
-"thermal.settings.review" = "散热设置";
-"thermal.settings.mode" = "当前档位";
-"thermal.settings.applies" = "应用方式";
-"thermal.settings.scope" = "适用范围";
-"thermal.settings.scope_value" = "所有模型共用";
 "thermal.heat" = "热量与风扇";
 "thermal.fans" = "风扇";
 "thermal.fan.range" = "%d 个风扇 · %d–%d RPM";
@@ -519,8 +515,6 @@
 
 // 来自 /status 的原生延迟直方图：首 token 延迟与 token 间隔。
 "live.latency" = "延迟";
-"live.ttft" = "首 token 延迟";
-"live.itl" = "token 间隔";
 "live.caption.latency" = "p95 %@ ms · %d 个样本";
 "live.caption.latency_empty" = "还没有样本";
 
@@ -599,9 +593,6 @@
 "settings.sections" = "分类";
 "settings.hint" = "服务器设置下次启动生效；应用偏好立即生效。";
 "settings.next_start" = "下次启动生效";
-"settings.review" = "每次启动都会使用";
-"settings.review.on" = "开启";
-"settings.review.off" = "关闭";
 "settings.section.connection" = "连接";
 "settings.section.connection.help" = "端口、局域网访问，以及服务器接受的 Host 名称。";
 "settings.section.thermal" = "散热";
@@ -629,7 +620,6 @@
 "settings.source.base.prompt" = "Hugging Face 默认";
 "download.base.help" = "模型和草稿下载到的位置；留空使用主目录下的 Hugging Face 缓存。";
 "download.endpoint.help" = "要访问的 Hub 地址；留空使用 huggingface.co，也可以填镜像或代理地址。";
-"settings.review.application" = "应用偏好";
 "update.title" = "软件更新";
 "update.automatic" = "自动检查更新";
 "update.automatic.help" = "每 24 小时至多检查一次 GitHub Releases。";

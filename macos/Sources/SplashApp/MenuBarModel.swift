@@ -78,11 +78,11 @@ final class MenuBarModel: ObservableObject {
         guard phaseChanged || Date().timeIntervalSince(lastMetrics) >= Self.pace
         else { return }
         lastMetrics = Date()
-        if decodeTokensPerSecond != live.decodeTokensPerSecond {
-            decodeTokensPerSecond = live.decodeTokensPerSecond
+        if decodeTokensPerSecond != live.displayedDecodeTokensPerSecond {
+            decodeTokensPerSecond = live.displayedDecodeTokensPerSecond
         }
-        if prefillTokensPerSecond != live.prefillTokensPerSecond {
-            prefillTokensPerSecond = live.prefillTokensPerSecond
+        if prefillTokensPerSecond != live.displayedPrefillTokensPerSecond {
+            prefillTokensPerSecond = live.displayedPrefillTokensPerSecond
         }
         if pending != live.pending { pending = live.pending }
         if decodeHistory != model.decodeHistory {

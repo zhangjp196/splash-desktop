@@ -40,7 +40,6 @@ struct Sidebar: View {
                 .frame(width: 1)
         }
     }
-
     private var brand: some View {
         HStack(spacing: 10) {
             BrandMark(size: 34)
@@ -77,12 +76,74 @@ struct Sidebar: View {
 
     @State private var hovered: RootView.Section?
 
+    /// The light a row carries on its left: what its pane's subject is doing.
+    /// Running breathes, a stopped engine holds a steady red, and a pane with
+    /// no live state behind it carries no light at all.
+    private struct RowStatus {
+        var color: Color
+        /// Whether the light breathes, which it does only while work moves.
+        var pulsing: Bool
+
+        static let running = RowStatus(color: SplashPalette.green, pulsing: false)
+        static let working = RowStatus(color: SplashPalette.amber, pulsing: true)
+        static let streaming = RowStatus(color: SplashPalette.green, pulsing: true)
+        /// Stopped holds still: a light that pulses reads as work in flight.
+        static let stopped = RowStatus(color: SplashPalette.rose, pulsing: false)
+        static let failed = RowStatus(color: SplashPalette.rose, pulsing: true)
+    }
+
+    private func status(for section: RootView.Section) -> RowStatus? {
+        switch section {
+        case .overview:
+            switch model.phase {
+            case .ready: return model.stage == .idle ? .running : .streaming
+            case .starting, .stopping: return .working
+            case .failed: return .failed
+            case .idle: return .stopped
+            }
+        case .chat:
+            // The conversation is only as live as the requests behind it.
+            guard model.phase == .ready else {
+                return model.phase == .starting ? .working : .stopped
+            }
+            return model.stage == .idle ? .running : .streaming
+        case .models:
+            guard model.phase == .ready else {
+                return model.phase == .starting ? .working : .stopped
+            }
+            return .running
+        case .log:
+            switch model.phase {
+            case .ready: return .running
+            case .starting, .stopping: return .working
+            case .failed: return .failed
+            case .idle: return .stopped
+            }
+        case .settings, .about:
+            return nil
+        }
+    }
+
     private func row(_ section: RootView.Section) -> some View {
         let active = selection == section
+        let light = status(for: section)
         return Button {
             selection = section
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 9) {
+                // The status column sits at the rail's own edge, so every row's
+                // light lines up under the one above it and the column reads as
+                // one strip of state rather than as part of each label.
+                Group {
+                    if let light {
+                        StatusBeacon(color: light.color, active: true, pulsing: light.pulsing)
+                    } else {
+                        Color.clear
+                    }
+                }
+                .frame(width: 14, height: 14)
+                .scaleEffect(0.82)
+
                 Image(systemName: section.systemImage)
                     .font(.system(size: 11.5, weight: .semibold))
                     .frame(width: 18)
@@ -91,16 +152,9 @@ struct Sidebar: View {
                     .font(.system(size: 12.5, weight: active ? .semibold : .regular))
                     .foregroundStyle(active ? SplashPalette.sidebarMint : SplashPalette.sidebarMuted)
                 Spacer(minLength: 0)
-                if section == .overview, model.phase == .ready {
-                    StatusBeacon(color: stageColor(model.stage), active: true)
-                        .scaleEffect(0.85)
-                } else if active {
-                    Circle()
-                        .fill(SplashPalette.sidebarMint)
-                        .frame(width: 4, height: 4)
-                }
             }
-            .padding(.horizontal, 10)
+            .padding(.leading, 6)
+            .padding(.trailing, 10)
             .padding(.vertical, 7)
             .background {
                 if active {
@@ -149,7 +203,15 @@ private struct ServerControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                StatusBeacon(color: indicator, active: model.isRunning)
+                // The card's own light: a running server breathes its stage
+                // colour, a held or stopped one burns a steady red so the state
+                // is read at rest rather than pulsing as if still working.
+                StatusBeacon(
+                    color: indicator,
+                    active: true,
+                    pulsing: model.phase == .starting || model.phase == .stopping
+                        || (model.phase == .ready && model.stage != .idle)
+                )
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.statusText)
                         .font(.system(size: 10.5, weight: .semibold))
@@ -190,13 +252,13 @@ private struct ServerControls: View {
                 HStack(spacing: 0) {
                     rateCell(
                         L10n.string("sidebar.input_speed"),
-                        model.live.prefillTokensPerSecond,
+                        model.live.displayedPrefillTokensPerSecond,
                         SplashPalette.cyan
                     )
                     Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1, height: 26)
                     rateCell(
                         L10n.string("sidebar.output_speed"),
-                        model.live.decodeTokensPerSecond,
+                        model.live.displayedDecodeTokensPerSecond,
                         SplashPalette.blue
                     )
                 }
@@ -351,12 +413,15 @@ private struct ServerControls: View {
         .buttonStyle(.plain)
     }
 
+    /// The card's light: green served, amber while a launch or a stop is in
+    /// flight, and red both for a failure and for a server that is simply
+    /// stopped — off is a state worth seeing, not an absence of one.
     private var indicator: Color {
         switch model.phase {
-        case .ready: return SplashPalette.mint
+        case .ready: return SplashPalette.green
         case .starting, .stopping: return SplashPalette.amber
         case .failed: return SplashPalette.rose
-        case .idle: return SplashPalette.muted
+        case .idle: return SplashPalette.rose
         }
     }
 }

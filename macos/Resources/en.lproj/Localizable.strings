@@ -156,7 +156,6 @@
 "live.weights.caption" = "idle release %d s";
 "live.weights.caption_off" = "idle unload off";
 "live.weights.caption_restores" = "%@ · %d restores";
-"live.disk_cache" = "Disk cache";
 "live.caption.disk_cache_off" = "off: prefixes stay in memory";
 "live.caption.disk_cache_on" = "on: prefixes survive a restart";
 "live.hit_rate" = "Request cache hit rate";
@@ -223,13 +222,15 @@
 "overview.metric.cpu" = "CPU";
 "overview.metric.cache_hit" = "Cache hit rate";
 "overview.metric.temperature" = "Temperature";
+"overview.metric.delay" = "Response delay";
 "overview.caption.avg_peak" = "avg %@ · peak %@";
-"overview.caption.active" = "%d queued · %d waiting";
+"overview.caption.queued" = "%d queued";
+"live.caption.outcomes_completed" = "%d completed · %d cancelled";
 "overview.caption.budget_peak" = "budget %@ · peak %@";
 "overview.caption.system_cpu" = "system-wide utilization";
-"overview.caption.disk_quota" = "quota %@";
-"overview.caption.cache" = "KV disk %@ · %@ state hits";
-"overview.caption.heat" = "%@ pressure · CPU %@ · GPU %@";
+"overview.caption.cache_disk" = "disk %@ / %@";
+"overview.caption.cache_reuse" = "reuse %@ · %@ hits";
+"overview.caption.delay" = "%@ ms between tokens · %d samples";
 "overview.caption.duty" = "effective %@ · %d waits";
 "overview.waiting.title" = "No engine status yet";
 "overview.waiting.description" = "Start the server and throughput, requests, memory and heat all appear here.";
@@ -248,6 +249,7 @@
 "help.legacy_upstream" = "This configuration was saved by the older online mode. The panel serves local models now: download the model with Download model, then pick it as the target here.";
 "help.draft_folder" = "The DFlash2 draft\u2019s folder, a model the panel serves like any other; a local model cannot start without one.";
 "download.base.default" = "Hugging Face default (under the home folder)";
+"settings.footnote.download_base" = "Downloads land here while the field is empty: %@";
 "download.base.choose" = "Choose the base folder";
 "download.base.reset" = "Use the Hugging Face default";
 "download.done.help" = "Select this assembly folder in the model settings.";
@@ -302,7 +304,6 @@
 "config.needs_draft" = "A local model serves with a DFlash2 draft: choose its folder, or let the one in your Hub cache serve.";
 "models.draft_missing" = "Draft missing";
 "config.group.mode" = "What to serve";
-"config.review" = "When you start";
 "config.review.local" = "Local only";
 "config.review.lan" = "LAN";
 "config.review.context" = "%@ ctx";
@@ -374,11 +375,6 @@
 "thermal.settings.hottest" = "Hottest";
 "thermal.settings.fans" = "Fans";
 "thermal.settings.readings_hint" = "Full readings are in Overview";
-"thermal.settings.review" = "Thermal settings";
-"thermal.settings.mode" = "Current mode";
-"thermal.settings.applies" = "Applies";
-"thermal.settings.scope" = "Scope";
-"thermal.settings.scope_value" = "Shared by all models";
 "thermal.heat" = "Heat and fans";
 "thermal.fans" = "Fans";
 "thermal.fan.range" = "%d fans · %d–%d RPM";
@@ -522,8 +518,6 @@
 // Native latency histograms from /status: time to first token and the gap
 // between tokens.
 "live.latency" = "Latency";
-"live.ttft" = "Time to first token";
-"live.itl" = "Inter-token latency";
 "live.caption.latency" = "p95 %@ ms · %d samples";
 "live.caption.latency_empty" = "no samples yet";
 
@@ -602,9 +596,6 @@
 "settings.sections" = "Sections";
 "settings.hint" = "Server settings apply at the next start; application choices apply at once.";
 "settings.next_start" = "Next start";
-"settings.review" = "What every start uses";
-"settings.review.on" = "On";
-"settings.review.off" = "Off";
 "settings.section.connection" = "Connection";
 "settings.section.connection.help" = "The port, LAN access and the Host names the server accepts.";
 "settings.section.thermal" = "Thermal";
@@ -632,7 +623,6 @@
 "settings.source.base.prompt" = "Hugging Face default";
 "download.base.help" = "Where models and drafts land; empty uses the Hugging Face cache under your home folder.";
 "download.endpoint.help" = "The Hub to ask; empty uses huggingface.co. A mirror or proxy URL works.";
-"settings.review.application" = "App preferences";
 "update.title" = "Software updates";
 "update.automatic" = "Check automatically";
 "update.automatic.help" = "Check GitHub Releases at most once every 24 hours.";

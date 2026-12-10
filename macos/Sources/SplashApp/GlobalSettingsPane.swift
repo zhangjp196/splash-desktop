@@ -102,12 +102,14 @@ struct GlobalSettingsPane: View {
                         sectionHeader
                         page
                         Spacer(minLength: 14)
+                        // No review strip: every figure it listed is on the
+                        // page above it, still editable — the same port, the
+                        // same key, the same cache switch, three centimetres
+                        // apart. The one line worth keeping is the endpoint a
+                        // client should call, and that belongs to the page,
+                        // not to a summary of the page.
                         if section == .application {
-                            applicationReviewCard
-                        } else if section == .thermal {
-                            thermalReviewCard
-                        } else {
-                            reviewCard
+                            footnote
                         }
                     }
                     .padding(.horizontal, 22)
@@ -475,108 +477,24 @@ struct GlobalSettingsPane: View {
         }
     }
 
-    // MARK: Review
-
-    /// What the app itself will do: how it looks, what language it speaks and
-    /// where a download lands. The server figures on the other sections do not
-    /// belong here.
-    private var applicationReviewCard: some View {
-        EditorCard(
-            title: L10n.string("settings.review.application"),
-            systemImage: "macwindow",
-            tint: SplashPalette.blue
-        ) {
-            HStack(spacing: 0) {
-                ReviewStat(title: L10n.string("appearance.title"), value: appearance.title)
-                reviewDivider
-                ReviewStat(title: L10n.string("settings.language"), value: model.language.title)
-                reviewDivider
-                ReviewStat(
-                    title: L10n.string("download.base"),
-                    value: model.source.baseDirectory.isEmpty
-                        ? L10n.string("download.base.default")
-                        : model.source.effectiveBaseDescription
-                )
-                reviewDivider
-                ReviewStat(
-                    title: L10n.string("download.endpoint"),
-                    value: model.source.hubEndpoint.isEmpty
-                        ? "huggingface.co"
-                        : model.source.hubEndpoint
-                )
+    /// The one thing the application page cannot show by itself: where a
+    /// download would land when the field above is left empty. A strip of four
+    /// figures restating the four controls above it is not a summary, it is the
+    /// same page printed twice.
+    @ViewBuilder private var footnote: some View {
+        if model.source.baseDirectory.isEmpty {
+            HStack(spacing: 6) {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 9.5))
+                Text(L10n.format("settings.footnote.download_base", model.source.effectiveBaseDescription))
+                    .font(.system(size: 9.5))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
             }
-            .padding(.top, 7)
+            .foregroundStyle(SplashPalette.faint)
+            .padding(.horizontal, 4)
         }
-    }
-
-    /// The thermal choice is a preference of the Mac, so its review names the
-    /// ladder and when it takes effect rather than repeating the readings the
-    /// overview already owns.
-    private var thermalReviewCard: some View {
-        EditorCard(
-            title: L10n.string("thermal.settings.review"),
-            systemImage: "fan.fill",
-            tint: SplashPalette.amber
-        ) {
-            HStack(spacing: 0) {
-                ReviewStat(
-                    title: L10n.string("thermal.settings.mode"),
-                    value: model.thermalRung.title
-                )
-                reviewDivider
-                ReviewStat(
-                    title: L10n.string("thermal.settings.applies"),
-                    value: L10n.string(
-                        model.live.updated ? "thermal.applies_short" : "settings.next_start"
-                    )
-                )
-                reviewDivider
-                ReviewStat(
-                    title: L10n.string("thermal.settings.scope"),
-                    value: L10n.string("thermal.settings.scope_value")
-                )
-            }
-            .padding(.top, 7)
-        }
-    }
-
-    /// The command a start would build, at a glance: where it listens, how many
-    /// requests it admits, and whether the SSD cache is on. The page has no
-    /// model figures because none of these settings is one.
-    private var reviewCard: some View {
-        EditorCard(
-            title: L10n.string("settings.review"),
-            systemImage: "globe",
-            tint: SplashPalette.cyan
-        ) {
-            HStack(spacing: 0) {
-                ReviewStat(
-                    title: L10n.string("field.port"),
-                    value: String(model.global.port)
-                )
-                reviewDivider
-                ReviewStat(
-                    title: L10n.string("field.api_key"),
-                    value: model.global.apiKey.isEmpty
-                        ? L10n.string("settings.review.off")
-                        : L10n.string("settings.review.on")
-                )
-                reviewDivider
-                ReviewStat(
-                    title: L10n.string("field.disk_cache"),
-                    value: model.global.diskCache
-                        ? L10n.string("settings.review.on")
-                        : L10n.string("settings.review.off")
-                )
-            }
-            .padding(.top, 7)
-        }
-    }
-
-    private var reviewDivider: some View {
-        Rectangle()
-            .fill(SplashPalette.hairline.opacity(0.55))
-            .frame(width: 0.6, height: 30)
     }
 
     private var rowDivider: some View {

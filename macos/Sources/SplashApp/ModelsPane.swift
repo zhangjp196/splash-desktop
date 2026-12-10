@@ -68,9 +68,6 @@ struct ModelsPane: View {
                         }
                     }
                 }
-                if model.phase == .ready {
-                    apiRow
-                }
             }
             .padding(Theme.pagePadding)
             .frame(maxWidth: Theme.contentWidth, alignment: .leading)
@@ -138,59 +135,75 @@ struct ModelsPane: View {
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    /// What is being served right now, above the configurations: the one
-    /// screen where a glance is enough before opening the chat.
+    /// What is being served right now, above the configurations: the model, its
+    /// live figures and the endpoint a client calls, all in one card. The
+    /// endpoint used to be a second card of its own below the list, saying the
+    /// same address the running card was already about, in a place that read as
+    /// another configuration.
     private var runningCard: some View {
-        HStack(spacing: 18) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 7) {
-                    StatusBeacon(color: SplashPalette.mint, active: true)
-                    Text(verbatim: model.runningConfig?.displayName
-                         ?? model.live.modelID.map(ServerSettings.reportedModelName)
-                         ?? model.activeConfig?.displayName
-                         ?? L10n.string("models.none"))
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 18) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 7) {
+                        // The same light the rail and the overview wear: green
+                        // served, the stage's colour while requests move.
+                        StatusBeacon(
+                            color: model.stage == .idle ? SplashPalette.green : stageColor(model.stage),
+                            active: true,
+                            pulsing: model.stage != .idle
+                        )
+                        Text(verbatim: model.runningConfig?.displayName
+                             ?? model.live.modelID.map(ServerSettings.reportedModelName)
+                             ?? model.activeConfig?.displayName
+                             ?? L10n.string("models.none"))
+                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            .lineLimit(1)
+                    }
+                    Text(model.statusText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                Text(model.statusText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                Spacer(minLength: 12)
+                MiniStat(
+                    title: L10n.string("live.decode"),
+                    value: rate(model.live.displayedDecodeTokensPerSecond),
+                    unit: L10n.string("live.caption.tokens_per_second")
+                )
+                MiniStat(
+                    title: L10n.string("live.prefill"),
+                    value: rate(model.live.displayedPrefillTokensPerSecond),
+                    unit: L10n.string("live.caption.tokens_per_second")
+                )
+                MiniStat(
+                    title: L10n.string("live.physical_memory"),
+                    value: bytes(model.live.physicalBytes)
+                )
+                Button {
+                    openChat()
+                } label: {
+                    Label(L10n.string("open.chat"), systemImage: "bubble.left.and.bubble.right")
+                }
+                .buttonStyle(.borderedProminent)
             }
-            Spacer(minLength: 12)
-            MiniStat(
-                title: L10n.string("live.decode"),
-                value: rate(model.live.decodeTokensPerSecond),
-                unit: L10n.string("live.caption.tokens_per_second")
-            )
-            MiniStat(
-                title: L10n.string("live.prefill"),
-                value: rate(model.live.prefillTokensPerSecond),
-                unit: L10n.string("live.caption.tokens_per_second")
-            )
-            MiniStat(
-                title: L10n.string("live.physical_memory"),
-                value: bytes(model.live.physicalBytes)
-            )
-            Button {
-                openChat()
-            } label: {
-                Label(L10n.string("open.chat"), systemImage: "bubble.left.and.bubble.right")
-            }
-            .buttonStyle(.borderedProminent)
+
+            endpoint
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 13)
         .glassPanel(tint: SplashPalette.mint, raised: true)
     }
 
-    private var apiRow: some View {
+    /// The address to call, inside the running card: it describes the server
+    /// that card is about, so it belongs to it rather than to a strip of its
+    /// own under the configuration list.
+    private var endpoint: some View {
         HStack(spacing: 8) {
             Image(systemName: "link")
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: 9.5, weight: .semibold))
                 .foregroundStyle(.tertiary)
             Text(verbatim: model.apiBaseURL)
-                .font(.system(size: 11.5, design: .monospaced))
+                .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
             Spacer(minLength: 8)
@@ -198,17 +211,18 @@ struct ModelsPane: View {
                 model.copyToClipboard(model.apiBaseURL)
             } label: {
                 Image(systemName: "doc.on.doc")
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
             }
             .buttonStyle(.borderless)
+            .help(L10n.string("menu.copy_api"))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(SplashPalette.surface.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(SplashPalette.border.opacity(0.45), lineWidth: 0.7)
-        )
+        .padding(.top, 9)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(SplashPalette.hairline.opacity(0.55))
+                .frame(height: 0.6)
+        }
     }
 
     private func rate(_ value: Double?) -> String {

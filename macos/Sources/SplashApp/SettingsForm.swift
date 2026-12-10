@@ -59,7 +59,10 @@ struct SettingsEditor: View {
                     sectionHeader
                     page
                     Spacer(minLength: 14)
-                    reviewCard
+                    // No review strip: the model, the budget and the KV format
+                    // it listed are the controls of the model and memory
+                    // sections themselves, repeated under the page that edits
+                    // them. A form should not read itself back.
                 }
                 .padding(.horizontal, 22)
                 .padding(.vertical, 20)
@@ -457,75 +460,10 @@ struct SettingsEditor: View {
         }
     }
 
-    /// The four numbers a start would use, kept at the foot of every page so
-    /// the form has an answer without leaving the section being edited.
-    private var reviewCard: some View {
-        EditorCard(
-            title: L10n.string("config.review"),
-            systemImage: "play.circle",
-            tint: SplashPalette.mint
-        ) {
-            HStack(spacing: 0) {
-                ReviewStat(title: L10n.string("live.model"), value: modelLabel)
-                reviewDivider
-                ReviewStat(
-                    title: L10n.string("config.group.budget"),
-                    value: settings.maxMemory
-                )
-                reviewDivider
-                ReviewStat(
-                    title: L10n.string("field.kv"),
-                    value: settings.kvFormat.uppercased()
-                )
-            }
-            .padding(.top, 7)
-        }
-    }
-
-    private var modelLabel: String {
-        switch settings.modelMode {
-        case .upstream:
-            return settings.modelID.isEmpty
-                ? L10n.string("models.none")
-                : settings.modelID
-        case .local:
-            return settings.modelDirectory.isEmpty
-                ? L10n.string("models.none")
-                : (settings.modelDirectory as NSString).lastPathComponent
-        }
-    }
-
-    private var reviewDivider: some View {
-        Rectangle()
-            .fill(SplashPalette.hairline.opacity(0.55))
-            .frame(width: 0.6, height: 30)
-    }
-
     private var rowDivider: some View {
         Rectangle()
             .fill(SplashPalette.hairline.opacity(0.55))
             .frame(height: 0.6)
-    }
-}
-
-/// One figure in the "when you start" strip.
-struct ReviewStat: View {
-    let title: String
-    let value: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(SplashPalette.faint)
-                .lineLimit(1)
-            Text(value.isEmpty ? "—" : value)
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
     }
 }
 

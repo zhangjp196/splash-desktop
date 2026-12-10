@@ -28,6 +28,10 @@ enum SplashPalette {
     static let violet = Color.adaptive(light: (0.34, 0.39, 0.82), dark: (0.62, 0.66, 1.0))
     static let amber = Color.adaptive(light: (0.72, 0.42, 0.06), dark: (0.98, 0.72, 0.28))
     static let rose = Color.adaptive(light: (0.76, 0.20, 0.25), dark: (0.98, 0.42, 0.47))
+    /// A served-and-serving green, kept apart from the blue that every other
+    /// accent wears: a status light that is only another shade of the icon
+    /// beside it does not read as a status at all.
+    static let green = Color.adaptive(light: (0.09, 0.58, 0.36), dark: (0.24, 0.82, 0.55))
 
     static let gradient = LinearGradient(colors: [blue, cyan, mint], startPoint: .topLeading, endPoint: .bottomTrailing)
     static let accentFill = LinearGradient(colors: [blue, cyan], startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -240,19 +244,39 @@ struct Pill: View {
     }
 }
 
-/// A beacon for a live state.
+/// A beacon for a live state. A running job breathes a slow ring out of the
+/// dot; a stopped one holds still, so its colour — red, the colour of stopped
+/// — is read at rest rather than mistaken for a transition.
 struct StatusBeacon: View {
     var color: Color
     var active = true
+    /// Whether the beacon breathes: true while the server is working, false
+    /// when it holds or has stopped.
+    var pulsing = false
+
+    @State private var pulse = false
 
     var body: some View {
         ZStack {
             if active {
                 Circle().fill(color.opacity(0.22)).frame(width: 14, height: 14)
             }
+            if pulsing {
+                Circle()
+                    .fill(color.opacity(0.30))
+                    .frame(width: 14, height: 14)
+                    .scaleEffect(pulse ? 2.0 : 0.9)
+                    .opacity(pulse ? 0 : 1)
+                    .animation(
+                        .easeOut(duration: 1.7).repeatForever(autoreverses: false),
+                        value: pulse
+                    )
+            }
             Circle().fill(color).frame(width: 7, height: 7)
         }
         .frame(width: 16, height: 16)
+        .onAppear { pulse = pulsing }
+        .onChange(of: pulsing) { _, breathing in pulse = breathing }
     }
 }
 

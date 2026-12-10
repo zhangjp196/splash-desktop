@@ -34,7 +34,7 @@ struct OverviewPane: View {
                         VStack(alignment: .leading, spacing: 18) {
                             statusCard
                             throughputCard
-                            resourcesCard
+                            clientsCard
                         }
                         .padding(.top, 12)
                     }
@@ -114,10 +114,6 @@ struct OverviewPane: View {
         VStack(spacing: 0) {
             engineHeader
                 .padding(18)
-            if available {
-                boardDivider
-                summaryRow
-            }
         }
         .background {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -159,9 +155,13 @@ struct OverviewPane: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 7) {
+                    // The card wears the same light as the rail's own row for
+                    // this pane: green served and quiet, the stage's colour
+                    // while work moves, red when nothing is running.
                     StatusBeacon(
-                        color: model.isRunning ? stageColor(model.stage) : SplashPalette.muted,
-                        active: model.isRunning
+                        color: engineLight.color,
+                        active: true,
+                        pulsing: engineLight.pulsing
                     )
                     Text(model.statusText)
                         .font(.system(size: 11, weight: .semibold))
@@ -240,6 +240,22 @@ struct OverviewPane: View {
         }
     }
 
+    /// The engine card's light: green while it serves and is quiet, the stage's
+    /// own colour while requests move, red once nothing runs. It breathes only
+    /// while work is in flight, so a resting engine reads as at rest.
+    private var engineLight: (color: Color, pulsing: Bool) {
+        switch model.phase {
+        case .ready:
+            return model.stage == .idle
+                ? (SplashPalette.green, false)
+                : (stageColor(model.stage), true)
+        case .starting, .stopping:
+            return (SplashPalette.amber, true)
+        case .failed, .idle:
+            return (SplashPalette.rose, false)
+        }
+    }
+
     private func engineMeta(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
@@ -254,33 +270,6 @@ struct OverviewPane: View {
     }
 
     // MARK: - Status matrix
-
-    private var summaryRow: some View {
-        let readings = [
-            throughputGroup.readings[0],
-            throughputGroup.readings[1],
-            requestGroup.readings[0],
-            resourceGroup.readings[0],
-            thermalGroup.readings[0],
-        ] + (live.failed > 0 ? [requestGroup.readings[2]] : [])
-        return VStack(alignment: .leading, spacing: 0) {
-            TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                if live.statusStale || (model.statusUpdatedAt.map { timeline.date.timeIntervalSince($0) > 3 } ?? false) {
-                    Pill(text: L10n.string("overview.stale"), tint: SplashPalette.amber)
-                        .padding(.horizontal, 14)
-                        .padding(.top, 10)
-                }
-            }
-            StatusGroupView(group: StatusGroupData(
-                id: "summary",
-                title: L10n.string("overview.status"),
-                systemImage: "gauge.with.dots.needle.50percent",
-                tint: SplashPalette.mint,
-                readings: readings
-            ))
-        }
-        .padding(.bottom, 6)
-    }
 
     private var statusCard: some View {
         VStack(spacing: 0) {
@@ -340,6 +329,10 @@ struct OverviewPane: View {
         [throughputGroup, requestGroup, resourceGroup, thermalGroup]
     }
 
+    /// Throughput, with the two latencies folded into the rates they belong to:
+    /// the first token time is how long the input rate took to start, the
+    /// per-token time is the gap inside the output rate. As four equal cells
+    /// they read as four unrelated numbers.
     private var throughputGroup: StatusGroupData {
         StatusGroupData(
             id: "throughput",
@@ -350,7 +343,7 @@ struct OverviewPane: View {
                 StatusReading(
                     id: "output",
                     label: L10n.string("overview.metric.output"),
-                    value: rate(live.currentDecodeTokensPerSecond ?? live.decodeTokensPerSecond),
+                    value: rate(live.displayedDecodeTokensPerSecond),
                     unit: "tok/s",
                     caption: averagePeak(live.decodeTokensPerSecond, live.peakDecodeTokensPerSecond),
                     systemImage: "bolt.fill",
@@ -359,31 +352,39 @@ struct OverviewPane: View {
                 StatusReading(
                     id: "input",
                     label: L10n.string("live.prefill"),
-                    value: rate(live.currentPrefillTokensPerSecond ?? live.prefillTokensPerSecond),
+                    value: rate(live.displayedPrefillTokensPerSecond),
                     unit: "tok/s",
                     caption: averagePeak(live.prefillTokensPerSecond, live.peakPrefillTokensPerSecond),
                     systemImage: "arrow.down.to.line",
                     tint: SplashPalette.cyan
                 ),
+                // One delay cell for the two latencies that used to sit side by
+                // side: how long until the first token, and the gap between the
+                // ones after it. They answer the same question — how quickly
+                // words arrive — and read as unrelated numbers in two cells.
                 StatusReading(
-                    id: "ttft",
-                    label: L10n.string("live.ttft"),
+                    id: "delay",
+                    label: L10n.string("overview.metric.delay"),
                     value: milliseconds(live.ttftP50Milliseconds),
-                    unit: "ms",
-                    caption: latencyCaption(p95: live.ttftP95Milliseconds, samples: live.ttftSamples),
+                    unit: live.ttftP50Milliseconds == nil ? "" : "ms",
+                    caption: delayCaption,
                     systemImage: "timer",
                     tint: SplashPalette.violet
                 ),
-                StatusReading(
-                    id: "itl",
-                    label: L10n.string("live.itl"),
-                    value: milliseconds(live.itlP50Milliseconds),
-                    unit: "ms",
-                    caption: latencyCaption(p95: live.itlP95Milliseconds, samples: live.itlSamples),
-                    systemImage: "waveform.path.ecg",
-                    tint: SplashPalette.cyan
-                ),
             ]
+        )
+    }
+
+    /// The delay caption: the inter-token gap behind the first-token time, and
+    /// the sample count the two were measured over.
+    private var delayCaption: String {
+        guard live.ttftSamples > 0 || live.itlSamples > 0 else {
+            return L10n.string("live.caption.latency_empty")
+        }
+        return L10n.format(
+            "overview.caption.delay",
+            milliseconds(live.itlP50Milliseconds),
+            max(live.ttftSamples, live.itlSamples)
         )
     }
 
@@ -401,7 +402,9 @@ struct OverviewPane: View {
                     label: L10n.string("overview.metric.active"),
                     value: "\(active)",
                     unit: limit > 0 ? "/ \(limit)" : "",
-                    caption: L10n.format("overview.caption.active", live.pending, live.waiting),
+                    // Only the queue: the waiting count has a cell of its own
+                    // beside this one, so repeating it here says it twice.
+                    caption: L10n.format("overview.caption.queued", live.pending),
                     systemImage: "circle.dotted",
                     tint: SplashPalette.violet,
                     progress: limit > 0 ? Double(active) / Double(limit) : nil
@@ -410,22 +413,14 @@ struct OverviewPane: View {
                     id: "submitted",
                     label: L10n.string("live.submitted"),
                     value: number(live.submitted),
-                    caption: L10n.format(
-                        "live.caption.outcomes", live.completed, live.cancelled, live.failed
-                    ),
+                    caption: outcomesCaption,
                     systemImage: "arrow.up.circle.fill",
                     tint: SplashPalette.blue
                 ),
-                StatusReading(
-                    id: "failed",
-                    label: L10n.string("live.failed"),
-                    value: number(live.failed),
-                    caption: L10n.format(
-                        "live.caption.failure_kinds", live.capacityFailures, live.metalFailures
-                    ),
-                    systemImage: "xmark.octagon.fill",
-                    tint: SplashPalette.rose
-                ),
+                // Failures stand beside the total only while there are any: a
+                // permanent zero cell spends a quarter of the row saying that
+                // nothing went wrong.
+                failedReading,
                 StatusReading(
                     id: "waiting",
                     label: L10n.string("live.waiting"),
@@ -439,20 +434,43 @@ struct OverviewPane: View {
                     systemImage: "clock.fill",
                     tint: SplashPalette.amber
                 ),
-            ]
+            ].compactMap { $0 }
         )
     }
 
+    /// What the submitted total has become: completed and cancelled. The
+    /// failure count is left out while a failure cell stands beside this one,
+    /// and takes its place in the caption when that cell is gone.
+    private var outcomesCaption: String {
+        live.failed > 0
+            ? L10n.format("live.caption.outcomes_completed", live.completed, live.cancelled)
+            : L10n.format("live.caption.outcomes", live.completed, live.cancelled, live.failed)
+    }
+
+    /// The failure cell, or nothing when the engine has not failed a request:
+    /// the submitted cell's caption already carries the zero, so a cell of its
+    /// own would be the same number said twice.
+    private var failedReading: StatusReading? {
+        guard live.failed > 0 else { return nil }
+        return StatusReading(
+            id: "failed",
+            label: L10n.string("live.failed"),
+            value: number(live.failed),
+            caption: L10n.format(
+                "live.caption.failure_kinds", live.capacityFailures, live.metalFailures
+            ),
+            systemImage: "xmark.octagon.fill",
+            tint: SplashPalette.rose
+        )
+    }
+
+    /// Memory, CPU, and one cache cell. The disk tier and the hit rate were two
+    /// cells saying one thing — how well the cache is working — with the disk
+    /// quota in one caption and the reuse in the other. A cache with no disk
+    /// tier behind it shows the hit rate alone, since there is no quota to
+    /// report.
     private var resourceGroup: StatusGroupData {
         let held = share(live.physicalBytes, of: memoryLimit)
-        let cacheCaption = L10n.format(
-            "overview.caption.cache",
-            percent(live.kvDiskHitRate),
-            number(live.stateDiskHits)
-        )
-        let diskCaption = live.diskCapacityBytes.map {
-            L10n.format("overview.caption.disk_quota", bytes($0))
-        } ?? ""
         return StatusGroupData(
             id: "resources",
             title: L10n.string("overview.group.resources"),
@@ -477,15 +495,6 @@ struct OverviewPane: View {
                     tint: SplashPalette.violet
                 ),
                 StatusReading(
-                    id: "disk",
-                    label: L10n.string("live.disk_cache"),
-                    value: bytes(live.diskUsedBytes),
-                    caption: diskCaption,
-                    systemImage: "internaldrive.fill",
-                    tint: SplashPalette.cyan,
-                    progress: share(live.diskUsedBytes, of: live.diskCapacityBytes).value
-                ),
-                StatusReading(
                     id: "cache",
                     label: L10n.string("overview.metric.cache_hit"),
                     value: percent(live.cacheHitRate),
@@ -498,17 +507,35 @@ struct OverviewPane: View {
         )
     }
 
+    /// The cache cell's caption: the disk quota it lives in, then what the
+    /// reuse rate was measured over. Either half is omitted when the engine did
+    /// not report it, so a cache with no disk tier says only what it knows.
+    private var cacheCaption: String {
+        var parts: [String] = []
+        if live.diskCapacityBytes != nil || live.diskUsedBytes != nil {
+            parts.append(L10n.format(
+                "overview.caption.cache_disk",
+                bytes(live.diskUsedBytes),
+                bytes(live.diskCapacityBytes)
+            ))
+        }
+        if live.kvDiskHitRate != nil || live.stateDiskHits != nil {
+            parts.append(L10n.format(
+                "overview.caption.cache_reuse",
+                percent(live.kvDiskHitRate),
+                number(live.stateDiskHits)
+            ))
+        }
+        return parts.joined(separator: " · ")
+    }
+
     private var thermalGroup: StatusGroupData {
         let pressure = live.thermalState
-        let pressureTitle = pressure?.title ?? "—"
         let temperatures = TemperatureGroup.allCases.compactMap { group in
             TemperatureGroup.peak(live.temperatures, in: group).map {
                 "\(group.title) \(String(format: "%.0f", $0))"
             }
         }
-        let temperatureCaption = temperatures.isEmpty
-            ? L10n.string("thermal.unavailable")
-            : temperatures.joined(separator: " · ")
         let fan = live.fanSpeeds.max()
         let fanCaption: String = {
             guard live.fansAvailable, fan != nil else {
@@ -550,6 +577,10 @@ struct OverviewPane: View {
                 tint: SplashPalette.cyan
             ))
         }
+        // Three cells, not four: macOS's pressure verdict rides in the
+        // temperature's caption, because it is a reading of the same heat, and
+        // the pacing duty keeps a cell of its own because it is the one number
+        // here the app sets rather than reads.
         return StatusGroupData(
             id: "thermal",
             title: L10n.string("overview.group.thermal"),
@@ -561,7 +592,7 @@ struct OverviewPane: View {
                     label: L10n.string("overview.metric.temperature"),
                     value: hottest.map { String(format: "%.0f", $0) } ?? "—",
                     unit: hottest == nil ? "" : "°C",
-                    caption: temperatureCaption,
+                    caption: temperatureCaption(pressure: pressure, groups: temperatures),
                     systemImage: "thermometer.medium",
                     tint: hottest.map(heatTint) ?? SplashPalette.muted
                 ),
@@ -576,14 +607,6 @@ struct OverviewPane: View {
                     progress: fanUtilization(live)
                 ),
                 StatusReading(
-                    id: "pressure",
-                    label: L10n.string("thermal.pressure"),
-                    value: pressureTitle,
-                    caption: L10n.string("thermal.pressure.caption"),
-                    systemImage: "thermometer.variable",
-                    tint: thermalPressureTint(pressure)
-                ),
-                StatusReading(
                     id: "duty",
                     label: L10n.string("thermal.duty"),
                     value: live.dutyPercent.map { String(format: "%.0f%%", $0) } ?? "—",
@@ -595,6 +618,18 @@ struct OverviewPane: View {
             ],
             series: series
         )
+    }
+
+    /// The temperature cell's caption: the per-part readings, and macOS's
+    /// pressure verdict only when it is not nominal. A normal verdict is the
+    /// silent default — printing "nominal" on every quiet sample spends the
+    /// caption on the state the Mac is in almost all the time.
+    private func temperatureCaption(pressure: ThermalPressure?, groups: [String]) -> String {
+        let heat = groups.isEmpty
+            ? L10n.string("thermal.unavailable")
+            : groups.joined(separator: " · ")
+        guard let pressure, pressure != .nominal else { return heat }
+        return "\(pressure.title) · \(heat)"
     }
 
     private func averagePeak(_ average: Double?, _ peak: Double?) -> String {
@@ -719,28 +754,14 @@ struct OverviewPane: View {
 
     // MARK: - Memory and clients
 
-    private var resourcesCard: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 0) {
-                memoryPanel
-                    .frame(minWidth: 370, minHeight: 210)
-                columnDivider
-                clientsPanel
-                    .frame(width: 270)
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                memoryPanel
-                boardDivider
-                clientsPanel
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassPanel(radius: 18)
-    }
-
-    private var memoryPanel: some View {
-        MemoryPanel(live: live, history: model.memoryHistory, embedded: true)
-            .equatable()
+    /// Who is connected, and nothing else: the memory that used to share this
+    /// card already has a cell in the status matrix above, with the same bytes,
+    /// the same budget and a bar of its own, so the ring beside it was the same
+    /// reading drawn twice.
+    private var clientsCard: some View {
+        clientsPanel
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassPanel(radius: 18)
     }
 
     private var clientsPanel: some View {
@@ -810,6 +831,24 @@ private struct StatusGroupData: Identifiable {
     let tint: Color
     let readings: [StatusReading]
     var series: [StatusGroupSeries] = []
+
+    init(
+        id: String,
+        title: String,
+        systemImage: String,
+        tint: Color,
+        readings: [StatusReading?],
+        series: [StatusGroupSeries] = []
+    ) {
+        self.id = id
+        self.title = title
+        self.systemImage = systemImage
+        self.tint = tint
+        // A cell a group leaves out — a failure count of zero, a reading the
+        // engine did not report — drops out here rather than being drawn empty.
+        self.readings = readings.compactMap { $0 }
+        self.series = series
+    }
 }
 
 /// One minute of a thermal reading, drawn under the group's cells. The range
