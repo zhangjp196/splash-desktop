@@ -460,19 +460,7 @@ final class LiveEngine: ObservableObject {
             status.diskCapacityBytes = (quota ?? 0) > 0 ? quota : nil
         }
         if let fans = object["fans"] as? [String: Any] {
-            status.fansAvailable = fans["available"] as? Bool ?? false
-            status.fanSpeeds = fans["speeds_rpm"] as? [Int] ?? []
-            status.fanMinimums = fans["minimum_rpm"] as? [Int] ?? []
-            status.fanMaximums = fans["maximum_rpm"] as? [Int] ?? []
-            let readings = fans["temperatures"] as? [[String: Any]] ?? []
-            status.temperatures = readings
-                .compactMap { entry in
-                    guard let sensor = entry["sensor"] as? String,
-                          let celsius = entry["celsius"] as? Double
-                    else { return nil }
-                    return TemperatureReading(sensor: sensor, celsius: celsius)
-                }
-                .sorted { $0.celsius > $1.celsius }
+            status.apply(fans: fans)
         }
         if let throttle = object["throttle"] as? [String: Any] {
             status.dutyPercent = throttle["duty_percent"] as? Double

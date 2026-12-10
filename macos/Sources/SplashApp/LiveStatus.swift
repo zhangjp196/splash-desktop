@@ -175,6 +175,58 @@ struct LiveStatus: Equatable {
     var pacedWaitMilliseconds: Double?
     /// Whole-system CPU utilization during the last host sampling interval.
     var systemCPUPercent: Double?
+
+    /// Takes the `fans` object of /status: the fans, the usable range each
+    /// one answers on, and the temperature sensors behind them.
+    mutating func apply(fans object: [String: Any]) {
+        fansAvailable = object["available"] as? Bool ?? false
+        fanSpeeds = fanRPM(object["speeds_rpm"])
+        fanMinimums = fanRPM(object["minimum_rpm"])
+        fanMaximums = fanRPM(object["maximum_rpm"])
+        temperatures = (object["temperatures"] as? [[String: Any]] ?? [])
+            .compactMap { entry in
+                guard let sensor = entry["sensor"] as? String,
+                      let celsius = (entry["celsius"] as? NSNumber)?.doubleValue
+                else { return nil }
+                return TemperatureReading(sensor: sensor, celsius: celsius)
+            }
+            .sorted { $0.celsius > $1.celsius }
+    }
+
+    /// This second's input rate: the change the last poll actually saw. It is
+    /// zero on an idle engine, and zero again once the weights are released or
+    /// being taken back — a model that serves nothing is not running at its
+    /// lifetime average, which is what an idle engine used to leave on screen.
+    /// The lifetime figure stays in `prefillTokensPerSecond`, for the caption
+    /// that names it as such.
+    var displayedPrefillTokensPerSecond: Double? {
+        guard updated else { return nil }
+        if weightsReleased || weightsRestoring { return 0 }
+        return currentPrefillTokensPerSecond ?? 0
+    }
+
+    /// This second's output rate, by the same rule as the input rate above.
+    var displayedDecodeTokensPerSecond: Double? {
+        guard updated else { return nil }
+        if weightsReleased || weightsRestoring { return 0 }
+        return currentDecodeTokensPerSecond ?? 0
+    }
+}
+
+/// One of /status's fan arrays: the engine passes the SMC's own reading on, a
+/// float such as `2958.92041`, so an array cast to `[Int]` fails wholesale and
+/// a two-fan Mac loses every speed with it. Each entry is rounded on its own,
+/// and one that is not a number drops only itself.
+func fanRPM(_ value: Any?) -> [Int] {
+    guard let entries = value as? [Any] else { return [] }
+    return entries.compactMap { entry in
+        guard let rpm = (entry as? NSNumber)?.doubleValue, rpm.isFinite, rpm >= 0
+        else { return nil }
+        // A fan that reported nonsense is dropped rather than clamped into a
+        // plausible-looking speed the SMC never measured.
+        guard rpm < 100_000 else { return nil }
+        return Int(rpm.rounded())
+    }
 }
 
 /// What the engine appears to be doing right now, inferred from the counters
