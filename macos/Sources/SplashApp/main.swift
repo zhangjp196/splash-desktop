@@ -45,6 +45,7 @@ if CommandLine.arguments.contains("--probe-python-launch") {
 }
 
 if CommandLine.arguments.contains("--selfcheck-settings") { SelfCheck.settings() }
+if CommandLine.arguments.contains("--selfcheck-live") { SelfCheck.live() }
 if CommandLine.arguments.contains("--selfcheck-attach") { SelfCheck.attach() }
 
 SplashApp.main()

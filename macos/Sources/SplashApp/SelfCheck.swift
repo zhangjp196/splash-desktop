@@ -80,7 +80,7 @@ enum SelfCheck {
                 )
             }
             model.phase = .ready
-            model.live = LiveStatus(
+            var shown = LiveStatus(
                 updated: true, ready: true, thermalState: .nominal,
                 modelID: "mlx-community/Qwen3.8-27B-4bit",
                 contextTokens: 204800, decodeTokensPerSecond: 42.6,
@@ -98,17 +98,26 @@ enum SelfCheck {
                 waitingMemory: 1, waitingConcurrency: 1, diskUsedBytes: 4_200_000_000,
                 diskCapacityBytes: 16_000_000_000,
                 capacityFailures: 1, metalFailures: 0,
-                fansAvailable: true, fanSpeeds: [1342, 3197],
-                fanMinimums: [1350, 1458], fanMaximums: [5349, 5777],
-                temperatures: [
-                    TemperatureReading(sensor: "Tp01", celsius: 88),
-                    TemperatureReading(sensor: "Tg01", celsius: 74),
-                    TemperatureReading(sensor: "Tf01", celsius: 61),
-                    TemperatureReading(sensor: "Ts01", celsius: 45),
-                ],
                 dutyPercent: 60, thermalScale: 0.75, pacedWaits: 3,
                 pacedWaitMilliseconds: 1234.5, systemCPUPercent: 38
             )
+            // The fans go in through the shape /status really has, floats and
+            // all: the SMC reports 2958.92041, not 2959, and an array cast to
+            // [Int] would leave this Mac's fans blank in the render exactly as
+            // it does in the app.
+            shown.apply(fans: [
+                "available": true,
+                "speeds_rpm": [2958.92041, 3217.819824],
+                "minimum_rpm": [1350.0, 1458.0],
+                "maximum_rpm": [5349.0, 5777.0],
+                "temperatures": [
+                    ["sensor": "Tp01", "celsius": 88.29],
+                    ["sensor": "Tg01", "celsius": 74.06],
+                    ["sensor": "Tf01", "celsius": 61.5],
+                    ["sensor": "Ts01", "celsius": 45.25],
+                ],
+            ])
+            model.live = shown
             if let request = RequestProgress(json: [
                 "id": "example1234567890", "status": "prefill", "input_tokens": 1200,
                 "input_processed_tokens": 650, "output_tokens": 0, "output_limit_tokens": 1024,
@@ -143,9 +152,36 @@ enum SelfCheck {
                   width: 1200, height: 1500, "overview")
             write(OverviewPane(selection: .constant(.overview)).environmentObject(model),
                   width: 620, height: 1700, "overview-narrow")
+            // The models pane over a served model and a few configurations, so
+            // the running card and the list are part of the check.
+            write(ModelsPane().environmentObject(model), width: 1200, height: 900, "models")
+
+            // A local target's name as the app receives it: /v1/models already
+            // listed it without the `local/` owner, so the pane shows what the
+            // listing says.
+            var localLive = shown
+            localLive.modelID = "Qwen3.8-27B-GGUF"
+            localLive.decodeTokensPerSecond = 41.2
+            localLive.currentDecodeTokensPerSecond = 38.7
+            localLive.prefillTokensPerSecond = 290.5
+            localLive.currentPrefillTokensPerSecond = 281.3
+            localLive.physicalBytes = 15_900_000_000
+            localLive.governorLimitBytes = 26_000_000_000
+            model.live = localLive
+            model.global.port = 8123
+            write(ModelsPane().environmentObject(model), width: 1200, height: 900, "models-local")
+            model.live = shown
+            model.global.port = 8000
             UserDefaults.standard.set("overview", forKey: "sidebar.selection")
             UserDefaults.standard.set(renderDark ? "dark" : "light", forKey: "appearance")
             write(RootView().environmentObject(model), width: 1200, height: 760, "window")
+
+            // The stopped window: the rail's lights must hold a steady red with
+            // no stage behind them, which a running render cannot show.
+            model.phase = .idle
+            model.live = LiveStatus()
+            model.statusUpdatedAt = nil
+            write(RootView().environmentObject(model), width: 1200, height: 760, "window-stopped")
 
             // The log pane over a transcript shaped like a chatty model load,
             // plus an open line: this checks the lazy rows and the tail probe
@@ -158,6 +194,79 @@ enum SelfCheck {
             write(LogPane().environmentObject(model), width: 1200, height: 900, "log")
             exit(0)
         }
+    }
+
+    /// `--selfcheck-live`: the reading the live board draws, exercised without
+    /// a window against the shapes /status really reports. Two things are
+    /// checked here that a render cannot show: the fans' float RPM decodes
+    /// instead of vanishing, and an idle or released engine reads zero rather
+    /// than its lifetime average.
+    static func live() {
+        var passed = true
+        func expect(_ ok: Bool, _ what: String) {
+            if !ok { print("  FAIL: \(what)"); passed = false }
+        }
+
+        // This Mac's own reading: the SMC hands the engine floats.
+        expect(fanRPM([2958.92041, 3217.819824]) == [2959, 3218],
+               "float RPM rounds instead of dropping the array")
+        expect(fanRPM([1342, 3197]) == [1342, 3197],
+               "integer RPM still decodes")
+        expect(fanRPM([0.4, 0.6]) == [0, 1], "rounds to nearest")
+        expect(fanRPM(nil).isEmpty && fanRPM([-1, "x", 2000]).isEmpty == false,
+               "junk entries drop themselves, not the array")
+        expect(fanRPM([-5, 2000]) == [2000], "a negative reading is dropped")
+        expect(fanRPM(Double.nan as Any?).isEmpty, "a non-finite reading is dropped")
+        expect(fanRPM([1e9]) == [], "an implausible reading is dropped")
+
+        // An idle engine: no delta this second, so the panel shows zero even
+        // though the lifetime average is 42 tokens/s.
+        var idle = LiveStatus()
+        idle.updated = true
+        idle.decodeTokensPerSecond = 42.6
+        idle.prefillTokensPerSecond = 318.4
+        expect(idle.displayedDecodeTokensPerSecond == 0, "idle output reads zero")
+        expect(idle.displayedPrefillTokensPerSecond == 0, "idle input reads zero")
+
+        // A request in flight: the delta is what is shown.
+        idle.currentDecodeTokensPerSecond = 39.2
+        idle.currentPrefillTokensPerSecond = 302.1
+        expect(idle.displayedDecodeTokensPerSecond == 39.2, "live output reads the delta")
+        expect(idle.displayedPrefillTokensPerSecond == 302.1, "live input reads the delta")
+
+        // Released weights: nothing is being served, whatever a stale delta says.
+        idle.weightsKnown = true
+        idle.weightsReleased = true
+        expect(idle.displayedDecodeTokensPerSecond == 0, "released output reads zero")
+        expect(idle.displayedPrefillTokensPerSecond == 0, "released input reads zero")
+
+        // Before any status arrives there is no reading at all, so the row
+        // shows a dash rather than a made-up zero.
+        expect(LiveStatus().displayedDecodeTokensPerSecond == nil,
+               "no status yet reads as unknown")
+
+        // A full /status fans object decodes end to end.
+        var full = LiveStatus()
+        full.apply(fans: [
+            "available": true,
+            "speeds_rpm": [2958.92041, 3217.819824],
+            "minimum_rpm": [1350.0, 1458.0],
+            "maximum_rpm": [5349.0, 5777.0],
+            "temperatures": [
+                ["sensor": "Tp01", "celsius": 71.49],
+                ["sensor": "Ts0P", "celsius": 27.62],
+            ],
+        ])
+        expect(full.fansAvailable, "fans report available")
+        expect(full.fanSpeeds == [2959, 3218], "the fans' speeds arrive")
+        expect(full.fanMaximums == [5349, 5777], "the fans' ceilings arrive")
+        expect(full.temperatures.map(\.sensor) == ["Tp01", "Ts0P"],
+               "sensors are kept hottest first")
+        expect(fanUtilization(full).map { $0 > 0.3 && $0 < 0.6 } == true,
+               "the share is measured inside the usable range")
+
+        print(passed ? "live selfcheck: PASS" : "live selfcheck: FAIL")
+        exit(passed ? 0 : 1)
     }
 
     /// `--selfcheck-settings`: exercises the settings persistence without a
@@ -258,8 +367,19 @@ enum SelfCheck {
                 == "My-Model"
             && ServerSettings.servedModelName(named: "", directory: "") == nil
             && ServerSettings.servedModelName(named: "", directory: "/") == nil
+        // The panel's own reading of a reported ID, for the fallback label it
+        // shows when no configuration names the served model. The listing
+        // itself is cleaned server-side (/v1/models), where a client copies the
+        // name from; this is only how the window reads one.
+        passed = passed
             && ServerSettings.reportedModelName("local/Qwen-3.8") == "Qwen-3.8"
             && ServerSettings.reportedModelName("owner/repo") == "owner/repo"
+            // A local target's own --model value is what the fallback reads.
+            && ServerSettings.localModelID(named: "", directory: "/tmp/Qwen 3.8")
+                == "local/Qwen-3.8"
+            && ServerSettings.reportedModelName(
+                ServerSettings.localModelID(named: "", directory: "/tmp/Qwen 3.8")
+            ) == "Qwen-3.8"
 
         // A local target needs the DFlash2 draft beside it: the launcher
         // prepares local files without asking the Hub, so a start without one
